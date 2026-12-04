@@ -1,0 +1,205 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+"""Exact numeric emission fragments for preservation assertions."""
+
+import re
+
+
+INT64_STORE_BRANCHES = (
+    "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
+    "return _pf_v < -9223372036854775808.0 ? -std::numeric_limits<int64_t>::max() "
+    ": _pf_v >= 9223372036854775808.0 ? std::numeric_limits<int64_t>::max() "
+    ": !std::isnan(_pf_v) ? (int64_t)_pf_v : na<int64_t>(); "
+    "else return is_na(_pf_v) ? na<int64_t>() : (int64_t)_pf_v; }()"
+)
+
+INT_STORE_BRANCHES = (
+    "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
+    "return _pf_v < -2147483648.0 ? -std::numeric_limits<int>::max() "
+    ": _pf_v >= 2147483648.0 ? std::numeric_limits<int>::max() "
+    ": !std::isnan(_pf_v) ? (int)_pf_v : na<int>(); "
+    "else if constexpr (sizeof(_pf_v) > sizeof(int)) "
+    "return is_na(_pf_v) ? na<int>() : (int)std::clamp<int64_t>(_pf_v, "
+    "-std::numeric_limits<int>::max(), std::numeric_limits<int>::max()); "
+    "else return is_na(_pf_v) ? na<int>() : (int)_pf_v; }()"
+)
+
+ROUND_WHOLE = (
+    "([](double _pf_round_v) { return std::isinf(_pf_round_v) "
+    "? na<double>() : std::round(_pf_round_v); })"
+)
+
+
+def prior_integer_casts(cpp: str) -> str:
+    """Restore only the exact guard fragments for historical byte comparisons."""
+    cpp = cpp.replace(ROUND_WHOLE, "std::round")
+    cpp = cpp.replace(
+        "if (_pf_v < -2147483648.0 || _pf_v >= 2147483648.0) return na<int>(); "
+        + INT_STORE_BRANCHES, INT_STORE_BRANCHES,
+    )
+    cpp = cpp.replace(
+        "_wide>=-(long double)std::numeric_limits<int64_t>::min()) ",
+        "_wide>(long double)std::numeric_limits<int64_t>::max()) ",
+    )
+    cpp = cpp.replace(
+        INT_STORE_BRANCHES.replace("_pf_v", "_pf_idx_v"),
+        "return is_na(_pf_idx_v) ? na<int>() : (int)_pf_idx_v; }()",
+    )
+    for branches, target, limit in (
+        (INT_STORE_BRANCHES, "int", 2147483648),
+        (INT64_STORE_BRANCHES, "int64_t", 9223372036854775808),
+    ):
+        cpp = cpp.replace(
+            branches,
+            "if constexpr (std::is_floating_point_v<decltype(_pf_v)>) "
+            f"return (_pf_v >= -{limit}.0 && _pf_v < {limit}.0) "
+            f"? ({target})_pf_v : na<{target}>(); "
+            f"else return is_na(_pf_v) ? na<{target}>() : ({target})_pf_v; }}()",
+        )
+    return cpp
+
+
+def int64_store(value: str) -> str:
+    """The na-preserving store of ``value`` into an ``int64_t`` slot, spelled out.
+
+    A floating value is range-checked against the 64-bit range (only NaN
+    and the sentinel read as missing); an integral value keeps its na
+    through the width change. This is the contract's text, written here by hand;
+    it is never produced by a call of the code under test.
+    """
+    return f"[&](){{ auto _pf_v = ({value}); " + INT64_STORE_BRANCHES
+
+
+def integer_to_double(value: str) -> str:
+    return (
+        f"[&](){{ auto _pf_w = ({value}); "
+        "if constexpr (std::is_floating_point_v<decltype(_pf_w)> "
+        "|| std::is_same_v<decltype(_pf_w), bool>) return (double)_pf_w; "
+        "else return is_na(_pf_w) ? na<double>() : (double)_pf_w; }()"
+    )
+
+
+def integer_arithmetic(left: str, op: str, right: str, operation: str | None = None) -> str:
+    """Pin original operand guards and the family used before the calculation."""
+    if operation is None:
+        operation = f"(_pna_l {op} _pna_r)"
+        if op == "/":
+            operation = "((double)(_pna_l) / (double)(_pna_r))"
+        elif op == "%":
+            operation = "std::fmod((double)(_pna_l), (double)(_pna_r))"
+    value_type = f"decltype({operation})"
+    if op in ("+", "-", "*"):
+        # A finite integer result may equal the narrow input's na encoding.
+        # Keep float operations floating, and widen both integer operands
+        # before calculating, after checking their original missingness.
+        value_type = (
+            f"std::conditional_t<std::is_integral_v<{value_type}>, "
+            f"int64_t, {value_type}>"
+        )
+        operation = operation.replace(
+            "_pna_l", "static_cast<_pf_val_t>(_pna_l)",
+        ).replace("_pna_r", "static_cast<_pf_val_t>(_pna_r)")
+    predicate = (
+        "[](auto _pf_v) { if constexpr (std::is_integral_v<decltype(_pf_v)> "
+        "&& !std::is_same_v<decltype(_pf_v), bool>) return is_na(_pf_v); "
+        "else return false; }"
+    )
+    return (
+        f"([&]() {{ auto _pna_l = ({left}); auto _pna_r = ({right}); "
+        f"using _pf_val_t = {value_type}; "
+        f"return ({predicate}(_pna_l) || {predicate}(_pna_r)) "
+        f"? na<_pf_val_t>() : {operation}; }}())"
+    )
+
+
+def integer_store(value: str, cpp_type: str = "int") -> str:
+    if cpp_type != "int":
+        return (
+            f"[&](){{ auto _pf_v = ({value}); return is_na(_pf_v) "
+            f"? na<{cpp_type}>() : ({cpp_type})_pf_v; }}()"
+        )
+    return f"[&](){{ auto _pf_v = ({value}); " + INT_STORE_BRANCHES
+
+
+def require_numeric_hunk(cpp: str, previous: str, expected: str) -> str:
+    """Require the exact replacement, then retain an existing whole-file pin."""
+    assert previous != expected
+    count = cpp.count(expected)
+    if count != 1:
+        anchor = expected[:40]
+        start = cpp.find(anchor)
+        actual = cpp[start:start + 600] if start >= 0 else f"anchor absent: {anchor!r}"
+        assert count == 1, (
+            f"Expected one numeric fragment, found {count}.\n"
+            f"EXPECTED: {expected}\nACTUAL: {actual}"
+        )
+    return cpp.replace(expected, previous, 1)
+
+
+def prior_float_loop_header(cpp: str) -> str:
+    """Require the new header of a single explicit float loop before comparing."""
+    # Derived, not measured: only the step stop and the continuation guards move.
+    steps = re.findall(r"(?m)^( *)double _for_step_(\d+) = ", cpp)
+    assert len(steps) == 1, f"NOT COMPARED: expected one float step, found {len(steps)}"
+    pad, ident = steps[0]
+    start, end, step, down = (
+        f"_for_{slot}_{ident}" for slot in ("start", "end", "step", "down")
+    )
+    stop = """pine_runtime_error("'step' in loop must be greater than zero");"""
+    cpp = require_numeric_hunk(
+        cpp,
+        f"{pad}if (!is_na({step}) && {step} <= 0) {stop}\n"
+        f"{pad}if (!is_na({step}) && {step} < 0) {step} = -{step};\n"
+        f"{pad}if ({step} == 0) {step} = 1;\n",
+        f"{pad}if ({step} <= 0) {stop}\n",
+    )
+    return require_numeric_hunk(
+        cpp,
+        f" = {start}; !is_na({start}) && !is_na({end}) && !is_na({step}) && ({down} ? ",
+        f" = {start}; ({down} ? ",
+    )
+
+
+def prior_array_index_checks(cpp: str, *, require_all: bool = False) -> str:
+    """Compare literal index sites to historical C++ outside the exact changed checks."""
+    # Derived, not measured: the bounds and address calculation keep their byte pins.
+    sites = re.findall(
+        r"using __pf_raw_(\w+)_type=std::decay_t<decltype\(__pf_raw_\1_value\)>; "
+        r'[^{}\n]*\{[^{}\n]*\}\(\)\) \{ _PF_ARRAY_STOP\("index_out_of_bounds", "(\w+)", ',
+        cpp,
+    )
+    for name, method in dict.fromkeys(sites):
+        raw = f"__pf_raw_{name}"
+        stop = f'_PF_ARRAY_STOP("index_out_of_bounds", "{method}", '
+        present = (
+            f"if([&](){{ if constexpr(std::is_floating_point_v<{raw}_type>) "
+            f"return std::isnan({raw}_value); "
+            f"else if constexpr(std::is_same_v<{raw}_type,bool>) return false; "
+            f"else return is_na({raw}_value); }}()) {{ "
+        )
+        previous = (
+            f"if constexpr(!std::is_same_v<{raw}_type,bool>) {{ "
+            f"if(is_na({raw}_value)) "
+        )
+        current_error = (
+            f"if(std::isinf({raw}_value)) {stop}"
+            f"\"Division by zero encountered in the '{name}' parameter of the 'array.{method}' function.\"); "
+        )
+        prior_error = (
+            f"if(!std::isfinite({raw}_value)) {{ "
+            f'std::string {raw}_text={raw}_value>0?"inf":"-inf"; '
+            f'{stop}std::string("Index ")+{raw}_text+" is out of bounds. Array size is "+'
+            "std::to_string((int64_t)__pf_array.size())); } "
+        )
+        for new, old in ((present + stop, previous + stop), (current_error, prior_error)):
+            expected = sites.count((name, method))
+            actual = cpp.count(new)
+            assert actual == expected, (
+                f"NOT COMPARED: array.{method} {name} expected {expected} fragments, found {actual}"
+            )
+            cpp = cpp.replace(new, old)
+    if require_all:
+        # A typed return before a stop hides that check from the site pattern.
+        assert sites, "NOT COMPARED: no array index check found"
+        left = re.findall(r"return std::isnan\(__pf_raw_\w+_value\); ", cpp)
+        assert not left, f"NOT COMPARED: {len(left)} array index checks were not replaced"
+    return cpp

@@ -1,0 +1,1055 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+"""Drawing-objects-as-data dispatch for the codegen.
+
+Spec: ``docs/drawing-objects-as-data.md`` §4.3 (the 4-form call dispatch),
+§L (handle lifecycle) and §U (UDT × drawing). Engine-backed drawing support is
+emitted when ``self._uses_drawing`` is True; opaque polyline value support is
+emitted when that type is used. Non-drawing strategies need neither block.
+
+The geometry of a drawing object becomes REAL C++ state (per-type arena in
+``pineforge/drawing.hpp``); the value of every VISUAL kwarg/method (color /
+style / width / bgcolor / text_* / extend-as-visual / force_overlay) is
+accepted-and-DROPPED, but an argument with an effect still runs.
+Polyline geometry remains visual-only; its typed IDs and argument effects
+survive assignments, collections and calls.
+
+``DrawingVisitor`` is mixed into ``CodeGen``; it owns no state of its own and
+reads only attributes established by ``CodeGen.__init__`` (``_uses_drawing``,
+``_udt_var_types``, ``_udt_param_udt``) and sibling mixins
+(``_visit_expr``, ``_type_spec_from_expr``).
+"""
+
+from __future__ import annotations
+
+import re
+
+from .. import signatures as sigs
+from ..ast_nodes import FuncCall, Identifier, MemberAccess
+from ..builtin_constants import STRING_CONSTANT_VALUES
+from ..errors import CodegenInvariantError
+from ..symbols import PineType, method_receiver_type_name
+from .helpers import evaluate_args_once
+from .tables import (
+    ARRAY_VOID_METHODS as _ARRAY_VOID_METHODS,
+    DRAWING_ARENA,
+    DRAWING_TYPE_TO_CPP,
+    MATRIX_VOID_METHODS as _MATRIX_VOID_METHODS,
+)
+
+_MAP_VOID_METHODS = frozenset({"clear", "put_all"})
+
+POLYLINE_HANDLE_CPP = """\
+// Polyline rendering remains visual-only. Its opaque ID is still a value:
+// copies preserve identity, default construction is na, and no numeric
+// conversion exists. IDs are allocated by checkpointed per-strategy state.
+struct _PFPolyline {
+    uint64_t id = 0;
+    bool is_na() const { return id == 0; }
+    friend bool operator==(const _PFPolyline& _pf_left, const _PFPolyline& _pf_right) {
+        return _pf_left.id == _pf_right.id;
+    }
+    friend bool operator!=(const _PFPolyline& _pf_left, const _PFPolyline& _pf_right) {
+        return !(_pf_left == _pf_right);
+    }
+};
+"""
+
+_POLYLINE_PARAMS = {
+    "new": (
+        "points", "curved", "closed", "xloc", "line_color", "fill_color",
+        "line_style", "line_width", "force_overlay",
+    ),
+    "delete": ("id",),
+}
+
+# Largest declared line, box or label count the native arena factory accepts: its int32
+# domain minus the observed-slack it adds (drawing_bound_from_declared_count in
+# pineforge/drawing.hpp: INT32_MAX - kDrawingObservedSlack, with the slack 5).
+DRAWING_DECLARED_COUNT_MAX = 2**31 - 1 - 5
+
+# Builtin calls Pine types as void, each lowering to a void C++ statement. A
+# user function or selection arm ending in one returns no value, so it must be
+# emitted as a statement, never as ``return strategy_exit(...)``.
+_VOID_BUILTIN_CALLS = frozenset({
+    ("strategy", "entry"), ("strategy", "order"), ("strategy", "exit"),
+    ("strategy", "close"), ("strategy", "close_all"),
+    ("strategy", "cancel"), ("strategy", "cancel_all"),
+    ("log", "info"), ("log", "warning"), ("log", "error"),
+    ("runtime", "error"),
+})
+
+# TradingView's drawing lifetime, emitted once per drawing TU after
+# ``using namespace pineforge;``. The engine's arena keeps a deleted record
+# readable and evicts at exactly the cap; TradingView does neither (drawing
+# lifetime tapes, tests/fixtures/drawing_lifetime). The generated arenas are
+# therefore unbounded (``_PF_DRAWING_UNBOUNDED``), every getter and setter goes
+# through the liveness check below, and ``_pf_collect_<kind>s_`` (a member of
+# the strategy, which knows its variables) runs the collection.
+DRAWING_LIFETIME_CPP = """\
+// TradingView's drawing lifetime. A deleted or collected drawing reads like a
+// na handle: every getter returns na, every setter does nothing and na() is
+// true. A new line, box or label that makes its kind's live count reach
+// max_<kind>_count + 6 deletes the oldest drawings of that kind that no var,
+// varip or history-read variable holds, until max_<kind>_count remain; one
+// held only by an array, a map, an object field, a local or a plain non-var
+// variable is collectable. Linefills are never collected.
+constexpr int _PF_DRAWING_UNBOUNDED = 2147483647;
+template <class T> struct _PFDrawingArg { using type = T; };
+template <class R, class Rec, class H, class... A>
+inline R _pf_drawing_get(R (*get)(DrawingArena<Rec>&, H, A...),
+                         typename _PFDrawingArg<DrawingArena<Rec>&>::type arena,
+                         typename _PFDrawingArg<H>::type h,
+                         typename _PFDrawingArg<A>::type... args) {
+    return arena.alive(h.id) ? get(arena, h, args...) : na<R>();
+}
+template <class Rec, class H, class... A>
+inline void _pf_drawing_set(void (*set)(DrawingArena<Rec>&, H, A...),
+                            typename _PFDrawingArg<DrawingArena<Rec>&>::type arena,
+                            typename _PFDrawingArg<H>::type h,
+                            typename _PFDrawingArg<A>::type... args) {
+    if (arena.alive(h.id)) set(arena, h, args...);
+}
+template <class Rec, class H>
+inline bool _pf_drawing_na(const DrawingArena<Rec>& arena, H h) {
+    return !arena.alive(h.id);
+}
+template <class Rec>
+inline void _pf_collect_drawings(DrawingArena<Rec>& arena, int keep,
+                                 const int32_t* pins, std::size_t pin_count) {
+    const std::size_t excess = arena.order().size() - static_cast<std::size_t>(keep);
+    std::vector<int32_t> doomed;
+    for (int32_t id : arena.order()) {
+        if (doomed.size() == excess) break;
+        if (std::find(pins, pins + pin_count, id) == pins + pin_count) doomed.push_back(id);
+    }
+    for (int32_t id : doomed) arena.erase(id);
+}
+"""
+
+# Drawing kinds TradingView collects, with their member collector.
+DRAWING_COLLECTED = {
+    "line": "_pf_collect_lines_",
+    "box": "_pf_collect_boxes_",
+    "label": "_pf_collect_labels_",
+}
+# TradingView keeps up to max_<kind>_count + 5 live drawings of a kind.
+DRAWING_COLLECTION_SLACK = 6
+
+# ---------------------------------------------------------------------------
+# Canonical Pine v6 constructor param-name lists (positional order).
+# Only the GEOMETRY names are consumed downstream; every other (visual) name is
+# merged-and-dropped. Two overloads each: scalar coords vs chart.point.
+# ---------------------------------------------------------------------------
+_LINE_CTOR = ["x1", "y1", "x2", "y2", "xloc", "extend", "color", "style",
+              "width", "force_overlay"]
+_LINE_CTOR_PTS = ["first_point", "second_point", "xloc", "color", "style",
+                  "width", "extend", "force_overlay"]
+_BOX_CTOR = ["left", "top", "right", "bottom", "border_color", "border_width",
+             "border_style", "extend", "xloc", "bgcolor", "text", "text_size",
+             "text_color", "text_halign", "text_valign", "text_wrap",
+             "text_font_family", "force_overlay"]
+_BOX_CTOR_PTS = ["top_left", "bottom_right", "border_color", "border_width",
+                 "border_style", "extend", "xloc", "bgcolor", "text",
+                 "text_size", "text_color", "text_halign", "text_valign",
+                 "text_wrap", "text_font_family", "force_overlay"]
+_LABEL_CTOR = ["x", "y", "text", "xloc", "yloc", "color", "style", "textcolor",
+               "size", "textalign", "tooltip", "text_font_family",
+               "force_overlay"]
+_LABEL_CTOR_PTS = ["point", "text", "xloc", "yloc", "color", "style",
+                   "textcolor", "size", "textalign", "tooltip",
+                   "text_font_family", "force_overlay"]
+# Each overload, keyed by (type, built from chart points): its parameters and
+# those whose value reaches the arena.
+_DRAWING_CTORS = {
+    ("line", False): (_LINE_CTOR, {"x1", "y1", "x2", "y2", "xloc", "extend"}),
+    ("line", True): (_LINE_CTOR_PTS, {"first_point", "second_point", "xloc"}),
+    ("box", False): (_BOX_CTOR, {"left", "top", "right", "bottom", "xloc"}),
+    ("box", True): (_BOX_CTOR_PTS, {"top_left", "bottom_right", "xloc"}),
+    ("label", False): (_LABEL_CTOR, {"x", "y", "text", "xloc", "yloc"}),
+    ("label", True): (_LABEL_CTOR_PTS, {"point", "text", "yloc"}),
+    ("linefill", False): (["line1", "line2", "color"], {"line1", "line2"}),
+}
+
+
+# ---------------------------------------------------------------------------
+# Method classification per type. GEOMETRY methods emit real arena calls;
+# *_NOOP visual setters emit pf_noop (args evaluated + discarded).
+# ---------------------------------------------------------------------------
+LINE_METHODS = frozenset({
+    "get_x1", "get_x2", "get_y1", "get_y2", "get_price",
+    "set_x1", "set_x2", "set_y1", "set_y2", "set_xy1", "set_xy2",
+    "set_first_point", "set_second_point", "set_xloc", "copy", "delete",
+})
+LINE_NOOP = frozenset({"set_color", "set_style", "set_width", "set_extend"})
+
+BOX_METHODS = frozenset({
+    "get_left", "get_right", "get_top", "get_bottom",
+    "set_left", "set_right", "set_top", "set_bottom",
+    "set_lefttop", "set_rightbottom",
+    "set_top_left_point", "set_bottom_right_point", "set_xloc",
+    "copy", "delete",
+})
+BOX_NOOP = frozenset({
+    "set_border_color", "set_border_width", "set_border_style", "set_bgcolor",
+    "set_extend", "set_text", "set_text_color", "set_text_size",
+    "set_text_halign", "set_text_valign", "set_text_font_family",
+    "set_text_wrap", "set_text_formatting",
+})
+
+LABEL_METHODS = frozenset({
+    "get_x", "get_y", "get_text",
+    "set_x", "set_y", "set_xy", "set_point", "set_xloc", "set_yloc",
+    "set_text", "copy", "delete",
+})
+LABEL_NOOP = frozenset({
+    "set_color", "set_style", "set_textcolor", "set_size", "set_textalign",
+    "set_tooltip", "set_text_font_family", "set_text_formatting",
+})
+
+LINEFILL_METHODS = frozenset({"get_line1", "get_line2", "delete"})
+LINEFILL_NOOP = frozenset({"set_color"})
+
+# The parameters a geometry method takes after its handle ``id``, in Pine's
+# order. A method without an entry takes the handle alone.
+_DRAWING_METHOD_PARAMS = {
+    ("line", "get_price"): ("x",),
+    ("line", "set_x1"): ("x",), ("line", "set_x2"): ("x",),
+    ("line", "set_y1"): ("y",), ("line", "set_y2"): ("y",),
+    ("line", "set_xy1"): ("x", "y"), ("line", "set_xy2"): ("x", "y"),
+    ("line", "set_first_point"): ("point",),
+    ("line", "set_second_point"): ("point",),
+    ("line", "set_xloc"): ("x1", "x2", "xloc"),
+    ("box", "set_left"): ("left",), ("box", "set_right"): ("right",),
+    ("box", "set_top"): ("top",), ("box", "set_bottom"): ("bottom",),
+    ("box", "set_lefttop"): ("left", "top"),
+    ("box", "set_rightbottom"): ("right", "bottom"),
+    ("box", "set_top_left_point"): ("point",),
+    ("box", "set_bottom_right_point"): ("point",),
+    ("box", "set_xloc"): ("left", "right", "xloc"),
+    ("label", "set_x"): ("x",), ("label", "set_y"): ("y",),
+    ("label", "set_xy"): ("x", "y"), ("label", "set_point"): ("point",),
+    ("label", "set_xloc"): ("x", "xloc"), ("label", "set_yloc"): ("yloc",),
+    ("label", "set_text"): ("text",),
+}
+
+# Scalar getter -> C++ return type. (linefill.get_line1/2 return a Line handle,
+# typed via _type_spec_from_expr -> udt, not here.) x-coords are int64_t,
+# y-coords/prices double, label text std::string.
+_DRAWING_GETTER_RET = {
+    ("line", "get_x1"): "int64_t", ("line", "get_x2"): "int64_t",
+    ("line", "get_y1"): "double", ("line", "get_y2"): "double",
+    ("line", "get_price"): "double",
+    ("box", "get_left"): "int64_t", ("box", "get_right"): "int64_t",
+    ("box", "get_top"): "double", ("box", "get_bottom"): "double",
+    ("label", "get_x"): "int64_t", ("label", "get_y"): "double",
+    ("label", "get_text"): "std::string",
+}
+
+# Per-type lookup (geometry, noop) used by the dispatcher and support_checker.
+DRAWING_METHODS_BY_TYPE = {
+    "line": (LINE_METHODS, LINE_NOOP),
+    "box": (BOX_METHODS, BOX_NOOP),
+    "label": (LABEL_METHODS, LABEL_NOOP),
+    "linefill": (LINEFILL_METHODS, LINEFILL_NOOP),
+}
+
+# All method names that the §4.3 receiver dispatch recognises. ``new`` is
+# DELIBERATELY excluded (it is namespace-functional only and would otherwise
+# shadow ``Type.new(...)`` UDT constructors). Gating the receiver branch on
+# membership here enforces the L.1 precedence rule: a user method (egoigor's
+# ``slope``) is not in this set and therefore routes to user-method dispatch.
+ALL_DRAWING_METHODS = (
+    LINE_METHODS | LINE_NOOP | BOX_METHODS | BOX_NOOP
+    | LABEL_METHODS | LABEL_NOOP | LINEFILL_METHODS | LINEFILL_NOOP
+)
+
+
+class DrawingVisitor:
+    """Drawing-objects-as-data emit helpers. Mixed into ``CodeGen``."""
+
+    def _emit_drawing_all_snapshot(self, kind):
+        # Copy IDs, not records. Deleting a drawing cannot invalidate iteration
+        # over this array, and a setter still writes through the handle.
+        handle = DRAWING_TYPE_TO_CPP[kind]
+        order = f"{DRAWING_ARENA[kind]}.order()"
+        return (
+            f"([&]() {{ std::vector<{handle}> __pf_snapshot; "
+            f"for (auto __pf_id : {order}) "
+            f"__pf_snapshot.push_back({handle}{{__pf_id}}); "
+            f"return __pf_snapshot; }}())"
+        )
+
+    def _emit_drawing_all_read(self, node):
+        from ..drawing_all import (
+            drawing_all_call, drawing_all_refusal, DRAWING_ALL_READS,
+        )
+        call = drawing_all_call(node)
+        if call is None:
+            return None
+        kind, method, _receiver, arguments = call
+        if kind not in DRAWING_ARENA or method not in DRAWING_ALL_READS:
+            self._codegen_error(node, drawing_all_refusal(kind))
+        args = self._array_method_arg_nodes(method, arguments)
+        required = 1 if method == "get" else 0
+        if len(args) != required or any(arg is None for arg in args) or (
+            method != "get" and arguments.kwargs
+        ):
+            self._codegen_error(node, drawing_all_refusal(kind))
+        # DrawingArena::order() is a const deque of *live* ids, oldest first.
+        # Each read borrows it afresh, so delete/collection is visible to the
+        # next read. Declaration aliases/iteration take a separate snapshot;
+        # this existing direct-read path deliberately keeps its emitted bytes.
+        order = f"{DRAWING_ARENA[kind]}.order()"
+        if method == "size":
+            return f"static_cast<int>({order}.size())"
+        operation = self._array_operation(method, node)
+        read = operation(order, [self._visit_expr(arg) for arg in args])
+        return f"{DRAWING_TYPE_TO_CPP[kind]}{{{read}}}"
+
+    # ------------------------------------------------------------------
+    # Enum / extend lowering helpers
+    # ------------------------------------------------------------------
+    def _drawing_option(self, node, default):
+        if node is None:
+            return default
+        resolver = self._visual_constants()
+        source = resolver.stable_source(node)
+        proof = resolver.expression(source)
+        if proof is not None and proof.pine_type == PineType.STRING and not self._may_have_effects(source):
+            return proof.value
+        return None
+
+    def _lower_location(self, node, namespace, enum, default, cpp=None) -> str:
+        """Convert a string value to the arena enum at the point of use."""
+        values = STRING_CONSTANT_VALUES[namespace]
+        known = self._drawing_option(node, values[default])
+        if known is not None:
+            member = next((name for name, value in values.items() if value == known), default)
+            return f"{enum}::{member}"
+
+        def convert(args):
+            result = f"{enum}::{default}"
+            for name, value in values.items():
+                if name != default:
+                    result = f'(({args[0]}) == "{value}" ? {enum}::{name} : {result})'
+            return result
+
+        return evaluate_args_once([cpp if cpp is not None else self._visit_expr(node)],
+                                  [0], convert, "_pf_str_a")
+
+    def _lower_xloc(self, node, cpp=None) -> str:
+        return self._lower_location(node, "xloc", "XLoc", "bar_index", cpp)
+
+    def _lower_yloc(self, node, cpp=None) -> str:
+        return self._lower_location(node, "yloc", "YLoc", "price", cpp)
+
+    def _lower_extend(self, node, arena, geometry) -> str:
+        """Split one extension value into the two flags of pf_line_new."""
+        values = STRING_CONSTANT_VALUES["extend"]
+        known = self._drawing_option(node, values["none"])
+
+        def allocate(args):
+            def enabled(side):
+                if known is not None:
+                    return str(known in (values[side], values["both"])).lower()
+                return f'({args[-1]} == "{values[side]}" || {args[-1]} == "{values["both"]}")'
+
+            return (f"pf_line_new({arena}, {', '.join(args[:len(geometry)])}, "
+                    f"{enabled('left')}, {enabled('right')})")
+
+        if known is not None:
+            return allocate(geometry)
+        return evaluate_args_once([*geometry, self._visit_expr(node)], [len(geometry)],
+                                  allocate, "_pf_str_a")
+
+    @staticmethod
+    def _is_chart_point_callee(callee) -> bool:
+        """True for ``chart.point.<member>(...)`` callees."""
+        return (
+            isinstance(callee, MemberAccess)
+            and isinstance(callee.object, MemberAccess)
+            and isinstance(callee.object.object, Identifier)
+            and callee.object.object.name == "chart"
+            and callee.object.member == "point"
+        )
+
+    # ------------------------------------------------------------------
+    # Constructor (CREATE) lowering
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _merge_drawing_args(node: FuncCall, param_names: list[str]) -> dict:
+        """Map positional args + kwargs onto ``param_names`` -> {name: node}."""
+        vals: dict = {}
+        for i, a in enumerate(node.args):
+            if i < len(param_names):
+                vals[param_names[i]] = a
+        for k, v in node.kwargs.items():
+            vals[k] = v
+        return vals
+
+    def _drawing_ctor_is_points(self, node: FuncCall) -> bool:
+        """Pick the chart.point overload when the first geometry arg is a
+        ChartPoint (inferred TypeSpec udt('chart.point')) or a point kwarg is
+        supplied."""
+        for k in ("first_point", "top_left", "point"):
+            if k in node.kwargs:
+                return True
+        if node.args:
+            spec = self._type_spec_from_expr(node.args[0])
+            if spec is not None and spec.kind == "udt" and spec.name == "chart.point":
+                return True
+        return False
+
+    def _drawing_ctor_parameters(self, dtype: str, node: FuncCall) -> list[str]:
+        """The parameter list of the ``<dtype>.new`` overload ``node`` calls."""
+        if dtype == "linefill":
+            return ["line1", "line2", "color"]
+        scalar, points = {
+            "line": (_LINE_CTOR, _LINE_CTOR_PTS),
+            "box": (_BOX_CTOR, _BOX_CTOR_PTS),
+            "label": (_LABEL_CTOR, _LABEL_CTOR_PTS),
+        }[dtype]
+        return points if self._drawing_ctor_is_points(node) else scalar
+
+    @staticmethod
+    def _collected(dtype: str, handle: str) -> str:
+        """A new drawing of a collected kind passes through its collector."""
+        collector = DRAWING_COLLECTED.get(dtype)
+        return f"{collector}({handle})" if collector else handle
+
+    def _emit_drawing_ctor(self, dtype: str, node: FuncCall) -> str:
+        from_points = dtype != "linefill" and self._drawing_ctor_is_points(node)
+        params, read = _DRAWING_CTORS[dtype, from_points]
+        unread = [arg for name, arg in self._merge_drawing_args(node, params).items()
+                  if name not in read]
+        return self._call_keeping_effects(
+            node, params, unread,
+            lambda: self._collected(dtype, self._emit_drawing_alloc(dtype, node)))
+
+    def _emit_polyline_call(self, method: str, node: FuncCall, receiver=None) -> str:
+        """Keep opaque handle flow and evaluate every supplied argument once.
+
+        These calls have no renderer or live arena. Binding by parameter order
+        still matters: points/style expressions can call user functions or
+        mutate collections, and delete's receiver can itself shift an array.
+        """
+        params = _POLYLINE_PARAMS.get(method)
+        if params is None:
+            raise CodegenInvariantError(node)
+        args = ([receiver] if receiver is not None else []) + list(node.args)
+        if (len(args) > len(params)
+                or any(name not in params or name in params[:len(args)]
+                       for name in node.kwargs)):
+            raise CodegenInvariantError(node)
+        values = dict(zip(params, args))
+        values.update(node.kwargs)
+        if params[0] not in values:
+            raise CodegenInvariantError(node)
+        if method == "delete":
+            value = self._visit_rhs_value(
+                values["id"], target_cpp_type=DRAWING_TYPE_TO_CPP["polyline"],
+            )
+            return f"static_cast<void>({value})"
+        statements = " ".join(
+            f"static_cast<void>({self._visit_expr(values[name])});"
+            for name in params if name in values
+        )
+        return (
+            f"([&]() {{ {statements} "
+            "return _PFPolyline{++this->_pf_polyline_next_id_}; }())"
+        )
+
+    def _emit_drawing_alloc(self, dtype: str, node: FuncCall) -> str:
+        arena = DRAWING_ARENA[dtype]
+        if dtype == "linefill":
+            vals = self._merge_drawing_args(node, ["line1", "line2", "color"])
+            l1 = self._visit_expr(vals["line1"]) if vals.get("line1") is not None else "Line{}"
+            l2 = self._visit_expr(vals["line2"]) if vals.get("line2") is not None else "Line{}"
+            return f"pf_linefill_new({arena}, {l1}, {l2})"
+
+        use_pts = self._drawing_ctor_is_points(node)
+
+        if dtype == "line":
+            vals = self._merge_drawing_args(node, _LINE_CTOR_PTS if use_pts else _LINE_CTOR)
+            xloc = self._lower_xloc(vals.get("xloc"))
+            if use_pts:
+                p1 = self._visit_expr(vals.get("first_point"))
+                p2 = self._visit_expr(vals.get("second_point"))
+                return f"pf_line_new_pts({arena}, {p1}, {p2}, {xloc})"
+            x1 = self._visit_expr(vals.get("x1"))
+            y1 = self._visit_expr(vals.get("y1"))
+            x2 = self._visit_expr(vals.get("x2"))
+            y2 = self._visit_expr(vals.get("y2"))
+            x1 = self._coerce_int_slot_with_cast(x1, vals.get("x1"), "int64_t")
+            x2 = self._coerce_int_slot_with_cast(x2, vals.get("x2"), "int64_t")
+            y1 = self._coerce_int_slot(y1, vals.get("y1"), "double")
+            y2 = self._coerce_int_slot(y2, vals.get("y2"), "double")
+            return self._lower_extend(vals.get("extend"), arena, [
+                x1, f"(double)({y1})", x2, f"(double)({y2})", xloc,
+            ])
+
+        if dtype == "box":
+            vals = self._merge_drawing_args(node, _BOX_CTOR_PTS if use_pts else _BOX_CTOR)
+            xloc = self._lower_xloc(vals.get("xloc"))
+            if use_pts:
+                tl = self._visit_expr(vals.get("top_left"))
+                br = self._visit_expr(vals.get("bottom_right"))
+                return f"pf_box_new_pts({arena}, {tl}, {br}, {xloc})"
+            left = self._visit_expr(vals.get("left"))
+            top = self._visit_expr(vals.get("top"))
+            right = self._visit_expr(vals.get("right"))
+            bottom = self._visit_expr(vals.get("bottom"))
+            left = self._coerce_int_slot_with_cast(left, vals.get("left"), "int64_t")
+            right = self._coerce_int_slot_with_cast(right, vals.get("right"), "int64_t")
+            top = self._coerce_int_slot(top, vals.get("top"), "double")
+            bottom = self._coerce_int_slot(bottom, vals.get("bottom"), "double")
+            return (f"pf_box_new({arena}, {left}, (double)({top}), "
+                    f"{right}, (double)({bottom}), {xloc})")
+
+        if dtype == "label":
+            vals = self._merge_drawing_args(node, _LABEL_CTOR_PTS if use_pts else _LABEL_CTOR)
+            yloc = self._lower_yloc(vals.get("yloc"))
+            text = (self._visit_expr(vals["text"]) if vals.get("text") is not None
+                    else 'std::string("")')
+            if use_pts:
+                pt = self._visit_expr(vals.get("point"))
+                return f"pf_label_new_pt({arena}, {pt}, {text}, {yloc})"
+            x = self._visit_expr(vals.get("x"))
+            y = self._visit_expr(vals.get("y"))
+            xloc = self._lower_xloc(vals.get("xloc"))
+            x = self._coerce_int_slot_with_cast(x, vals.get("x"), "int64_t")
+            y = self._coerce_int_slot(y, vals.get("y"), "double")
+            return (f"pf_label_new({arena}, {x}, (double)({y}), "
+                    f"{text}, {xloc}, {yloc})")
+
+        return "0"  # unreachable
+
+    # ------------------------------------------------------------------
+    # chart.point — inline aggregate literals (no arena)
+    # ------------------------------------------------------------------
+    def _emit_chart_point(self, func_name: str, node: FuncCall) -> str:
+        if func_name == "copy":
+            source = self._merge_drawing_args(node, ["id"]).get("id")
+            self._require_arguments("chart.point.copy", node, ("id",), (source,))
+            return f"ChartPoint({self._visit_expr(source)})"
+        if func_name == "now":
+            vals = self._merge_drawing_args(node, ["price"])
+            price = (self._visit_expr(vals["price"]) if vals.get("price") is not None
+                     else "current_bar_.close")
+            if vals.get("price") is not None:
+                price = self._coerce_int_slot(price, vals["price"], "double")
+            return (f"ChartPoint{{ .index=(int64_t)(pine_bar_index()), "
+                    f".time=(int64_t)current_bar_.timestamp, .price=({price}) }}")
+        if func_name == "from_index":
+            vals = self._merge_drawing_args(node, ["index", "price"])
+            idx = self._visit_expr(vals.get("index"))
+            price = self._visit_expr(vals.get("price"))
+            idx = self._coerce_int_slot_with_cast(idx, vals.get("index"), "int64_t")
+            price = self._coerce_int_slot(price, vals.get("price"), "double")
+            return (f"ChartPoint{{ .index={idx}, .time=na<int64_t>(), "
+                    f".price=({price}) }}")
+        if func_name == "from_time":
+            vals = self._merge_drawing_args(node, ["time", "price"])
+            tm = self._visit_expr(vals.get("time"))
+            price = self._visit_expr(vals.get("price"))
+            tm = self._coerce_int_slot_with_cast(tm, vals.get("time"), "int64_t")
+            price = self._coerce_int_slot(price, vals.get("price"), "double")
+            return (f"ChartPoint{{ .index=na<int64_t>(), .time={tm}, "
+                    f".price=({price}) }}")
+        if func_name == "new":
+            vals = self._merge_drawing_args(node, ["time", "index", "price"])
+            tm = self._visit_expr(vals.get("time"))
+            idx = self._visit_expr(vals.get("index"))
+            price = self._visit_expr(vals.get("price"))
+            idx = self._coerce_int_slot_with_cast(idx, vals.get("index"), "int64_t")
+            tm = self._coerce_int_slot_with_cast(tm, vals.get("time"), "int64_t")
+            price = self._coerce_int_slot(price, vals.get("price"), "double")
+            return (f"ChartPoint{{ .index={idx}, .time={tm}, "
+                    f".price=({price}) }}")
+        return "ChartPoint{}"
+
+    # ------------------------------------------------------------------
+    # Namespace-functional + method-form dispatch
+    # ------------------------------------------------------------------
+    def _emit_drawing_namespace_call(self, namespace: str, func_name: str, node: FuncCall) -> str:
+        """``line.new(...)`` / ``line.get_y2(ln)`` / ``linefill.new(l1,l2,c)`` …"""
+        if func_name == "new":
+            return self._emit_drawing_ctor(namespace, node)
+        return self._emit_drawing_method(namespace, func_name, node)
+
+    def _emit_drawing_method(self, dtype: str, method: str, node: FuncCall, receiver=None) -> str:
+        """Bind the handle from the receiver or the namespace call's id slot."""
+        if dtype == "polyline":
+            return self._emit_polyline_call(method, node, receiver=receiver)
+        arena = DRAWING_ARENA[dtype]
+        _, noop = DRAWING_METHODS_BY_TYPE[dtype]
+        arg_nodes = node.args
+        if method in noop:
+            # Every visual setter has just one value after id. Once id is
+            # bound, the remaining keyword occupies that same value slot.
+            named = self._merge_drawing_args(node, ["id"] if receiver is None else [])
+            if receiver is None:
+                receiver = named.pop("id", None)
+                if receiver is None:
+                    self._require_arguments(f"{dtype}.{method}", node, ("id",), ())
+                arg_nodes = node.args[1:]
+            operands = [receiver, *arg_nodes, *named.values()]
+            return self._ordered_user_call_expr(
+                "pf_noop", operands, [self._visit_expr(arg) for arg in operands],
+                force_stage=self._may_have_effects(receiver),
+            )
+        params = ("id", *_DRAWING_METHOD_PARAMS.get((dtype, method), ()))
+        bound = self._merge_drawing_args(node, params if receiver is None else params[1:])
+        if receiver is not None:
+            bound["id"] = receiver
+        operands = [bound.get(name) for name in params]
+        self._require_arguments(f"{dtype}.{method}", node, params, operands)
+        receiver, *arg_nodes = operands
+        recv = self._visit_expr(receiver)
+        av = [self._visit_expr(a) for a in arg_nodes]
+        if dtype == "line":
+            return self._emit_line_method(method, arena, recv, av, arg_nodes)
+        if dtype == "box":
+            return self._emit_box_method(method, arena, recv, av, arg_nodes)
+        if dtype == "label":
+            return self._emit_label_method(method, arena, recv, av, arg_nodes)
+        if dtype == "linefill":
+            return self._emit_linefill_method(method, arena, recv, av)
+        return "0"
+
+    # Getters and setters reach the arena through ``_pf_drawing_get`` /
+    # ``_pf_drawing_set`` (DRAWING_LIFETIME_CPP): a deleted, collected or na
+    # handle reads na and ignores the write. Every argument is still evaluated.
+    @staticmethod
+    def _live_get(fn: str, a: str, r: str, *args: str) -> str:
+        extra = "".join(", " + x for x in args)
+        return f"_pf_drawing_get({fn}, {a}, {r}{extra})"
+
+    @staticmethod
+    def _live_set(fn: str, a: str, r: str, *args: str) -> str:
+        extra = "".join(", " + x for x in args)
+        return f"_pf_drawing_set({fn}, {a}, {r}{extra})"
+
+    def _emit_line_method(self, m, a, r, av, raw) -> str:
+        get, put = self._live_get, self._live_set
+        if m in ("get_x1", "get_x2", "get_y1", "get_y2"):
+            return get(f"pf_line_{m}", a, r)
+        if m == "get_price":
+            return get("pf_line_get_price", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'))
+        if m in ("set_x1", "set_x2"):
+            return put(f"pf_line_{m}", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'))
+        if m in ("set_y1", "set_y2"):
+            y = self._coerce_int_slot(av[0], raw[0], "double")
+            return put(f"pf_line_{m}", a, r, f"(double)({y})")
+        if m in ("set_xy1", "set_xy2"):
+            y = self._coerce_int_slot(av[1], raw[1], "double")
+            return put(f"pf_line_{m}", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), f"(double)({y})")
+        if m in ("set_first_point", "set_second_point"):
+            return put(f"pf_line_{m}", a, r, av[0])
+        if m == "set_xloc":
+            return put("pf_line_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._coerce_int_slot_with_cast(av[1], raw[1], 'int64_t'), self._lower_xloc(raw[2], av[2]))
+        if m == "copy":
+            return self._collected("line", f"pf_line_copy({a}, {r})")
+        if m == "delete":
+            return f"pf_line_delete({a}, {r})"
+        return "0"
+
+    def _emit_box_method(self, m, a, r, av, raw) -> str:
+        get, put = self._live_get, self._live_set
+        if m in ("get_left", "get_right", "get_top", "get_bottom"):
+            return get(f"pf_box_{m}", a, r)
+        if m in ("set_left", "set_right"):
+            return put(f"pf_box_{m}", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'))
+        if m in ("set_top", "set_bottom"):
+            y = self._coerce_int_slot(av[0], raw[0], "double")
+            return put(f"pf_box_{m}", a, r, f"(double)({y})")
+        if m in ("set_lefttop", "set_rightbottom"):
+            y = self._coerce_int_slot(av[1], raw[1], "double")
+            return put(f"pf_box_{m}", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), f"(double)({y})")
+        if m in ("set_top_left_point", "set_bottom_right_point"):
+            return put(f"pf_box_{m}", a, r, av[0])
+        if m == "set_xloc":
+            return put("pf_box_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._coerce_int_slot_with_cast(av[1], raw[1], 'int64_t'), self._lower_xloc(raw[2], av[2]))
+        if m == "copy":
+            return self._collected("box", f"pf_box_copy({a}, {r})")
+        if m == "delete":
+            return f"pf_box_delete({a}, {r})"
+        return "0"
+
+    def _emit_label_method(self, m, a, r, av, raw) -> str:
+        get, put = self._live_get, self._live_set
+        if m in ("get_x", "get_y", "get_text"):
+            return get(f"pf_label_{m}", a, r)
+        if m == "set_x":
+            return put("pf_label_set_x", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'))
+        if m == "set_y":
+            y = self._coerce_int_slot(av[0], raw[0], "double")
+            return put("pf_label_set_y", a, r, f"(double)({y})")
+        if m == "set_xy":
+            y = self._coerce_int_slot(av[1], raw[1], "double")
+            return put("pf_label_set_xy", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), f"(double)({y})")
+        if m == "set_point":
+            return put("pf_label_set_point", a, r, av[0])
+        if m == "set_xloc":
+            return put("pf_label_set_xloc", a, r, self._coerce_int_slot_with_cast(av[0], raw[0], 'int64_t'), self._lower_xloc(raw[1], av[1]))
+        if m == "set_yloc":
+            return put("pf_label_set_yloc", a, r, self._lower_yloc(raw[0], av[0]))
+        if m == "set_text":
+            return put("pf_label_set_text", a, r, av[0])
+        if m == "copy":
+            return self._collected("label", f"pf_label_copy({a}, {r})")
+        if m == "delete":
+            return f"pf_label_delete({a}, {r})"
+        return "0"
+
+    def _emit_linefill_method(self, m, a, r, av) -> str:
+        if m in ("get_line1", "get_line2"):
+            return self._live_get(f"pf_linefill_{m}", a, r)
+        if m == "delete":
+            return f"pf_linefill_delete({a}, {r})"
+        return "0"
+
+    def _drawing_call_return_cpp(self, node: FuncCall) -> str | None:
+        """C++ scalar return type for a drawing GETTER call, else None.
+
+        Covers both the namespace-functional form (``label.get_text(lb)``) and
+        the method form (``lb.get_text()``). Used by ``_infer_type`` /
+        ``_type_for_decl`` so the receiving local declares as the right scalar
+        (an int64_t x-coord, a double y-coord, or a std::string label text)
+        instead of the analyzer's default double.
+        """
+        callee = node.callee
+        if not isinstance(callee, MemberAccess):
+            return None
+        method = callee.member
+        _fn, ns = self._resolve_callee(callee)
+        from .tables import DRAWING_NS
+        dtype = None
+        if ns in DRAWING_NS or ns == "polyline":
+            dtype = ns
+        else:
+            recv_spec = self._type_spec_from_expr(callee.object)
+            if (recv_spec is not None and recv_spec.kind == "udt"
+                    and recv_spec.name in DRAWING_TYPE_TO_CPP):
+                dtype = recv_spec.name
+        if dtype is None:
+            return None
+        return _DRAWING_GETTER_RET.get((dtype, method))
+
+    def _drawing_call_is_void(self, node) -> bool:
+        """True if ``node`` is a drawing call that lowers to a VOID C++
+        expression (setters, ``delete``, visual-noop) — i.e. it cannot be used
+        as a return value / RHS. Constructors (``new``), ``copy`` and getters
+        return a value. Used by UDF last-expression lowering so a function whose
+        final statement is e.g. ``label.set_text(lb, ...)`` emits it as a
+        statement instead of ``return pf_label_set_text(...);``.
+        """
+        if not isinstance(node, FuncCall) or not isinstance(node.callee, MemberAccess):
+            return False
+        method = node.callee.member
+        _fn, ns = self._resolve_callee(node.callee)
+        from .tables import DRAWING_NS
+        dtype = None
+        if ns in DRAWING_NS or ns == "polyline":
+            dtype = ns
+        else:
+            recv_spec = self._type_spec_from_expr(node.callee.object)
+            if (recv_spec is not None and recv_spec.kind == "udt"
+                    and recv_spec.name in DRAWING_TYPE_TO_CPP):
+                dtype = recv_spec.name
+        if dtype is None:
+            return False
+        if dtype == "polyline":
+            return method == "delete"
+        if method in ("new", "copy"):
+            return False                      # constructors / copy return a handle
+        if (dtype, method) in _DRAWING_GETTER_RET:
+            return False                      # getters return a scalar
+        geometry, noop = DRAWING_METHODS_BY_TYPE.get(dtype, (frozenset(), frozenset()))
+        # any other recognised drawing method is a setter / delete / visual-noop
+        return method in geometry or method in noop
+
+    def _call_is_void(self, node) -> bool:
+        """True if ``node`` is a call that lowers to a VOID (or non-scalar) C++
+        expression and so cannot be used as a function's return value / RHS.
+
+        Covers drawing setters/delete/visual-noop (delegated to
+        ``_drawing_call_is_void``), the Pine array MUTATOR methods whose C++
+        lowering is void / an iterator (``array.push/insert/clear/set/fill/
+        sort/reverse/concat/unshift``), matrix mutators whose runtime lowering
+        returns void, and terminal map ``clear``/``put_all`` calls. A function
+        ending in one of these calls must emit it as a statement with a default
+        return, never ``return <void-expression>;``.
+        """
+        if not isinstance(node, FuncCall) or not isinstance(node.callee, MemberAccess):
+            return False
+        method = node.callee.member
+        direct_spec = self._type_spec_from_expr(node.callee.object)
+        direct_receiver_name = method_receiver_type_name(direct_spec)
+        direct_method_info = (
+            getattr(self, "_func_info_map", {}).get(
+                f"{direct_receiver_name}.{method}"
+            )
+            if direct_receiver_name is not None
+            else None
+        )
+        # Exact typed user methods have dispatch precedence over every builtin
+        # family. Resolve that once before drawing/array/matrix/map terminal
+        # classification, including when a parameter named after a namespace
+        # (for example ``array`` or ``label``) is the authored receiver.
+        if direct_method_info is not None and getattr(
+            direct_method_info, "is_udt_method", False
+        ):
+            return False
+
+        if self._drawing_call_is_void(node):
+            return True
+        receiver = node.callee.object
+        if (isinstance(receiver, Identifier)
+                and (receiver.name, method) in _VOID_BUILTIN_CALLS):
+            return True
+        if (isinstance(receiver, MemberAccess)
+                and isinstance(receiver.object, Identifier)
+                and receiver.object.name == "strategy"
+                and receiver.member == "risk"):
+            # strategy.risk.* setters are statements (see _visit_stmt).
+            return True
+        _fn, ns = self._resolve_callee(node.callee)
+
+        if method in _MATRIX_VOID_METHODS:
+            # Resolve the exact matrix receiver for both established spellings:
+            # ``matrix.set(id, ...)`` and ``id.set(...)``.
+            functional_namespace = ns == "matrix" and (
+                direct_spec is None or direct_spec.kind != "matrix"
+            )
+            recv_spec = direct_spec
+            if functional_namespace:
+                recv_spec = (
+                    self._type_spec_from_expr(node.args[0])
+                    if node.args
+                    else None
+                )
+            if recv_spec is not None and recv_spec.kind == "matrix":
+                return True
+
+        if method in _ARRAY_VOID_METHODS:
+            # array.<method>(arr, ...) namespace form OR arr.<method>(...)
+            # method form on a std::vector receiver.
+            if ns == "array":
+                return True
+            if direct_spec is not None and direct_spec.kind == "array":
+                return True
+
+        if method not in _MAP_VOID_METHODS:
+            return False
+        # Preserve the unsupported arbitrary-map-receiver boundary. Namespace
+        # functional calls are established; method calls must use a named
+        # global/local/parameter receiver.
+        param_names = sigs.get_param_names("map", method)
+        if param_names is None:
+            return False
+        if ns != "map":
+            if not isinstance(receiver, Identifier):
+                return False
+            param_names = param_names[1:]
+
+        # A valid named binding has the same void result as its positional
+        # twin. Leave malformed bindings to the map emitter's diagnostics.
+        if len(node.args) > len(param_names):
+            return False
+        if any(name not in param_names for name in node.kwargs):
+            return False
+        if any(name in node.kwargs for name in param_names[:len(node.args)]):
+            return False
+        provided = set(param_names[:len(node.args)]) | set(node.kwargs)
+        if provided != set(param_names):
+            return False
+        if ns == "map":
+            return True
+        param_spec = getattr(self, "_current_func_param_specs", {}).get(receiver.name)
+        recv_spec = param_spec or direct_spec
+        return recv_spec is not None and recv_spec.kind == "map"
+
+    # ------------------------------------------------------------------
+    # Drawing lifetime: na(), the collection and its pins
+    # ------------------------------------------------------------------
+    def _drawing_na_expr(self, arg) -> str | None:
+        """``na(<line|box|label|linefill>)`` asks the arena, which knows a
+        deleted or collected drawing; ``is_na`` sees only a na handle."""
+        if not getattr(self, "_uses_drawing", False):
+            return None
+        spec = self._type_spec_from_expr(arg)
+        if spec is None or spec.kind != "udt" or spec.name not in DRAWING_ARENA:
+            return None
+        return f"_pf_drawing_na({DRAWING_ARENA[spec.name]}, {self._visit_expr(arg)})"
+
+    _DRAWING_PIN_DECL = re.compile(
+        r"^    (?:Series<(Line|Box|Label)>|(Line|Box|Label)) (\w+)\b")
+
+    @classmethod
+    def _drawing_pin_members(cls, declarations: list[str]) -> dict[str, list[str]]:
+        """The current value of every drawing-typed pinning variable, per kind.
+
+        ``declarations`` are the generated member lines of the ``var`` /
+        ``varip`` variables (global, block and callable, with their
+        per-call-site and fresh clones) and of the non-var variables whose
+        history is read. TradingView keeps a drawing one of them holds. A
+        drawing held only by an array, an object field, a local or a plain
+        non-var variable is collectable, as is one a ``var`` held before it
+        was reassigned (tests/fixtures/drawing_lifetime ``w9dg-pin-*``).
+        """
+        kinds = {"Line": "line", "Box": "box", "Label": "label"}
+        pins: dict[str, list[str]] = {kind: [] for kind in kinds.values()}
+        for line in declarations:
+            match = cls._DRAWING_PIN_DECL.match(line)
+            if match is None:
+                continue
+            series, plain, name = match.groups()
+            current = f"this->{name}[0]" if series else f"this->{name}"
+            pins[kinds[series or plain]].append(f"{current}.id")
+        return pins
+
+    def _emit_drawing_collectors(self, lines: list[str]) -> None:
+        """One collector per collected kind: a new drawing passes through it,
+        and the one that makes the kind's live count reach its
+        max_<kind>_count + 6 deletes the oldest drawings no pinning variable
+        (``_drawing_pin_members``) holds."""
+        pins = getattr(self, "_drawing_pins", None) or {}
+        caps = self._drawing_caps or {}
+        capacity = self._drawing_capacity
+        for dtype, collector in DRAWING_COLLECTED.items():
+            handle = DRAWING_TYPE_TO_CPP[dtype]
+            arena = DRAWING_ARENA[dtype]
+            keep = caps.get(dtype, 50)
+            held = ", ".join(["_pf_new.id", *pins.get(dtype, ())])
+            lines.extend([
+                f"    {handle} {collector}({handle} _pf_new) {{",
+                f"        if ((int)this->{arena}.order().size() >= {keep + DRAWING_COLLECTION_SLACK}) {{",
+                f"            const int32_t _pf_held[] = {{{held}}};",
+                f"            _pf_collect_drawings(this->{arena}, {keep}, _pf_held,",
+                "                                 sizeof(_pf_held) / sizeof(_pf_held[0]));",
+                "        }",
+            ])
+            if capacity is not None:
+                english = self._cpp_string_escape(
+                    f"The script keeps more than {capacity} live drawings of one type; "
+                    "the configured drawing capacity is exceeded."
+                )
+                lines.append(
+                    f"        if ((int)this->{arena}.order().size() > {capacity}) "
+                    f'_PF_LIMIT_STOP("live_drawings", {capacity}LL, "{english}");'
+                )
+            lines.extend([
+                "        return _pf_new;",
+                "    }",
+            ])
+
+    # ------------------------------------------------------------------
+    # _uses_drawing detection + arena caps
+    # ------------------------------------------------------------------
+    def _spec_mentions_drawing(self, spec, kinds=None) -> bool:
+        kinds = DRAWING_TYPE_TO_CPP if kinds is None else kinds
+        if spec is None:
+            return False
+        if spec.kind == "udt" and spec.name in kinds:
+            return True
+        if spec.kind == "array":
+            return self._spec_mentions_drawing(spec.element, kinds)
+        if spec.kind == "map":
+            return (self._spec_mentions_drawing(spec.key, kinds)
+                    or self._spec_mentions_drawing(spec.value, kinds))
+        if spec.kind == "matrix":
+            return self._spec_mentions_drawing(spec.element, kinds)
+        return False
+
+    def _detect_drawing_usage(self, kinds=None) -> bool:
+        """Whether declarations or calls require any of the given handle kinds.
+
+        The same type walk selects real engine drawing support and opaque
+        polyline support independently, including unused typed parameters.
+        """
+        kinds = DRAWING_TYPE_TO_CPP if kinds is None else kinds
+        for t in self._udt_var_types.values():
+            if t in kinds:
+                return True
+        for spec in self._collection_types.values():
+            if self._spec_mentions_drawing(spec, kinds):
+                return True
+        for specs in self._func_collection_types.values():
+            for spec in specs.values():
+                if self._spec_mentions_drawing(spec, kinds):
+                    return True
+        for specs in self._block_collection_types.values():
+            for spec in specs.values():
+                if self._spec_mentions_drawing(spec, kinds):
+                    return True
+        for fields in self._udt_field_type_specs.values():
+            for spec in fields.values():
+                if self._spec_mentions_drawing(spec, kinds):
+                    return True
+        for _tname, _fields in self._udt_defs.items():
+            for f in _fields:
+                if self._spec_mentions_drawing(
+                    self._type_spec_from_hint_name(f.type_name), kinds,
+                ):
+                    return True
+        from ..drawing_all import drawing_all_kind
+        for node in self._walk_ast(self.ctx.ast):
+            if drawing_all_kind(node) in kinds:
+                return True
+            hint = getattr(node, "type_hint", None)
+            if hint and self._spec_mentions_drawing(
+                self._type_spec_from_hint_name(hint), kinds,
+            ):
+                return True
+            for hint in ((getattr(node, "annotations", None) or {}).get(
+                "param_type_hints",
+            ) or ()):
+                if hint and self._spec_mentions_drawing(
+                    self._type_spec_from_hint_name(hint), kinds,
+                ):
+                    return True
+            if isinstance(node, FuncCall):
+                for hint in self._template_args_from_call(node):
+                    if self._spec_mentions_drawing(
+                        self._type_spec_from_hint_name(hint), kinds,
+                    ):
+                        return True
+                _fn, ns = self._resolve_callee(node.callee)
+                if ns in kinds:
+                    return True
+                if (isinstance(node.callee, Identifier)
+                        and node.callee.name in kinds):
+                    return True
+                if ("chart.point" in kinds
+                        and self._is_chart_point_callee(node.callee)):
+                    return True
+        return False
+
+    def _compute_drawing_caps(self) -> dict:
+        """Per-type arena capacity from the strategy() header (default 50)."""
+        from ..ast_nodes import StrategyDecl
+        from ..pine_spelling import expr_start
+        from .strategy_declaration import strategy_arguments
+        caps = {"line": 50, "box": 50, "label": 50, "linefill": 50}
+        header_field = {"line": "max_lines_count", "box": "max_boxes_count",
+                        "label": "max_labels_count"}
+        for node in self._walk_ast(self.ctx.ast):
+            if isinstance(node, StrategyDecl):
+                arguments = strategy_arguments(node)
+                for key, field in header_field.items():
+                    # The declaration's binding has folded a name or an expression.
+                    v = self.ctx.strategy_params.get(field)
+                    if type(v) is float and v.is_integer():
+                        v = int(v)
+                    if type(v) is not int:
+                        continue
+                    if v > DRAWING_DECLARED_COUNT_MAX:
+                        # The native factory takes the count as an int32 and refuses more than
+                        # DRAWING_DECLARED_COUNT_MAX; a larger written value would wrap when it
+                        # is printed into the call, so it is refused here instead of narrowed.
+                        self._codegen_error(expr_start(arguments.get(field)),
+                                            "Numeric literal exceeds the generated C++ range.")
+                    if v > 0:
+                        caps[key] = v
+        return caps

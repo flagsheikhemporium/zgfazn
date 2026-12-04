@@ -1,0 +1,2892 @@
+# Changelog
+
+Release notes for `pineforge-codegen`. From 1.0.0 on, versions of codegen and
+[`pineforge-engine`](https://github.com/pineforge-4pass/pineforge-engine) are
+supported as exact pairs; on the 0.x line they are independent. See the
+[pairing rule](README.md#engine-pairing).
+
+## Release note policy
+
+- Keep a section for each released version, including prereleases. Use the exact
+  tag version and release date when published; leave a planned release marked
+  **Unreleased** until its tag exists.
+- Summarize changes users can observe: the Python and JSON contract, emitted C++
+  and engine requirements, support or warning changes, packaging, and security
+  fixes. Link the merged pull requests that supply each change.
+- Call out migration steps and compatibility limits explicitly. A pair change
+  requires regenerated C++ and relinked strategy libraries, even when the C
+  ABI number is unchanged.
+- Draft from merged changes since the previous release tag, then verify against
+  the release commit. A prerelease note describes changes since the preceding
+  prerelease or stable tag; the final stable note consolidates the series.
+
+## Unreleased
+
+[#630]: https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/630
+
+- Fixed: The arguments of a call are worked out from left to right, as on TradingView. A script function that changes an array or an object's field, used twice in one call, gave wrong values.
+- Fixed: Arguments given by name run in the order of the parameter list, and an argument whose parameter the function never mentions is not worked out. In the `plot` functions, `fill()`, `hline()`, `bgcolor()`, `barcolor()`, `alert()` and `alertcondition()`, they still run in the written order.
+- Fixed: A function whose last line is a table now compiles.
+- Fixed: Installed as compiled files only, the converter refused every script.
+- Fixed: A sum or a difference in parentheses after `+`, and a product in parentheses after `*`, are now worked out from the left, as TradingView does: `x + (y - z)` is `(x + y) - z`. An operation of two constants is still worked out first. A result can differ from before in its last digits.
+- Fixed: An array now ends at 100,000 elements, as on TradingView. The call that would add one more stops the run with "Array is too large. Maximum size is 100000." It had no end, so a script could use up the memory of its host.
+- Fixed: A loop that changes one array many times with `calc_on_order_fills = true` no longer keeps a copy for each change; one copy of the array is enough to go back.
+- Added: Every generated library now states the arrays it can hold at one time, through `strategy_memory_sites_receipt`, so that a host can work out the memory of a run before it starts.
+- Fixed: `syminfo.session` now gives the kind of session, `"regular"` or `"extended"`. It gave the trading hours, so a comparison with `session.regular` was always false.
+- Fixed: `syminfo.pricescale` and `syminfo.minmove` now give the values the run supplies in `syminfo_metadata`. They were `na` in every run, so a script that rounded a price or a size with them got `na`. A run that supplies no value still reads `na`, and `PF-W1520` now notes each read, as for `syminfo.mincontract`.
+- Fixed: `math.round_to_mintick` now gives the very number TradingView gives, to the last bit. With a tick of 0.01, 1.823 gives 1.8199999999999998, where it gave 1.82. A script that compares such numbers can act differently, and with a very small tick an order at one could stand a tick too far away.
+- Fixed: In `strategy()`, a word written as a text for `default_qty_type`, `commission_type`, `currency` or `format` now counts like its constant. `default_qty_type = "cash"` was ignored, so an amount of money was read as a number of units, and `commission_type = "cash_per_order"` as a percentage.
+- Fixed: A script whose only `ta.vwap` or `time()` call stands inside a tuple now compiles.
+- Fixed: `max_lines_count`, `max_boxes_count` and `max_labels_count` now also take a constant name or an expression. They were ignored there, and the script got 50 drawings of each kind.
+- Added: `matrix.median()` of an `int` or `float` matrix, written `matrix.median(id)` or `id.median()`. It is the median of the matrix's elements by the rule of `array.median`: `na` elements are left out, an even count gives the mean of the two in the middle, and a matrix without a number gives `na`. It was refused, and in an arm of a `switch` it gave 0.0 with only a warning.
+- Fixed: An allowed entry side set from constants or inputs now holds from the first bar wherever the script sets it.
+- Fixed: A method call now follows the type of its receiver. An array, a map or an object that shares its name with a table lost its method calls, and so did one named `size`, `position`, `chart`, `display`, `table` or `polyline`.
+- Fixed: A script's own method on a `table` now compiles and runs. So does a function whose only line calls a method of a `table`.
+- Fixed: A script that keeps `strategy.position_entry_name` in a variable, or joins it to another text, now compiles.
+- Fixed: `line`, `box`, `label` and `linefill` calls, `chart.point.copy` and `na` now take their arguments by name too. A drawing call with its handle by name did nothing or read 0, and `na(x = ta.sma(close, 50))` was always true.
+- Fixed: A call that changes something now also runs inside an argument whose value PineForge drops, in the order of the parameters: in a `table` call, in the color, style, size or tooltip of a new `line`, `box`, `label` or `linefill`, and in the alert arguments of an order call. `table.cell(t, 0, 0, str.tostring(array.shift(queue)))` left the array as it was.
+- Fixed: An object that takes a `table` in its constructor now compiles.
+- Fixed: A function, or an arm of an `if` or a `switch`, whose last line declares or assigns a drawing, an object, an array, a map or a matrix now has that value. Before, a drawing came back as `na`, an array from an arm stayed empty, and the other forms stopped the conversion or the C++ compile.
+- Fixed: A method that reads an earlier value of a `session` flag, such as `session.ismarket[1]`, can now be called on the result of a function, as in `clock().wasOpen()`. The conversion stopped there.
+- Added: `array.new_table()` makes an array of tables, like `array.new<table>()`. It was refused, except in an arm of a `switch`.
+- Fixed: A function name that Pine does not have, such as `math.rond` or `ta.smaa`, is now an error inside an arm of a `switch` too. It gave 0, `na` or an empty text there with only a warning.
+- Fixed: A constant or a built-in variable called as a function, such as `math.pi()` or `syminfo.mintick()`, is now an error, and so is a `str` call without a required argument. They gave 0, `na` or an empty text.
+- Added: On engines that support `max_unfilled_orders`, both strategy setters accept a limit on open orders with no fills. The effective settings receipt shows the limit, which defaults to 100000.
+- Added: On engines that define `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1`, `run_backtest_full` and `run_backtest_full_checked` now hand the `bar_magnifier` number on as it is. 0 is off, a positive number is on, and a negative number means that the caller gives none, so the script's `use_bar_magnifier` decides. On an older engine a negative number now counts as 0. It used to switch the magnifier on. Generate the C++ again for the new engines: in earlier C++, a script that declares the magnifier can lose the 0 of a run without timeframes.
+- A request of another symbol now finds its installed feed and symbol facts under the key the engine resolves the written symbol string to, when the engine provides that resolver (`PINEFORGE_HAS_SYMBOL_KEY_RESOLVE_V1`), so the generated chart and data checks agree with the engine's own lookups. With an engine that lacks it, the written string stays the key, as before.
+- A request of another symbol whose string is the chart's bare ticker now reads the chart only when the engine says the chart is that ticker's pro_name listing (`chart_reads_bare_ticker()`, where the engine defines `PINEFORGE_HAS_SYMBOL_PRO_NAME_V1`); on another listing of the ticker it is a request of another symbol. With an engine that lacks the macro, the chart test compares the written string with the chart's ticker id and ticker, as before.
+- The C++ emitter now points to the full Pine name for undeclared members, missing fields, missing trade numbers and unknown functions instead of silently substituting a value or highlighting only the first token.
+- History reads such as `(close < ma)[1]` now count bars skipped by `and`, `or`, or `?:` ([#723](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/723)).
+- An `if` or `switch` expression now sets the outer variable even when a branch declares a local with the same name ([#724](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/724)).
+- Functions returning `timestamp()` and local `int` variables holding large integers now keep all 64 bits, so millisecond timestamps no longer turn into `na` ([#725](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/725)).
+- `strategy()` now rejects negative `margin_long` and `margin_short` constants
+  at compile time with `PF-E5104` (TradingView `CE10039`). Zero remains valid.
+- Functions and methods can now test an array passed from history with
+  `na()` before reading its elements. Missing history is distinct from an
+  empty array. Timestamps from `request.security_lower_tf()` keep their
+  full millisecond values through these reads
+  ([#699](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/699)).
+- Nullable integer state and history retain integer `na` and wide values.
+  `request.security()` helpers can now keep a 64-bit integer across requested
+  bars and update it with compound assignments.
+- `strategy()` now rejects constant `slippage` outside 0 through 1000000
+  ticks with `PF-E5103`, and `strategy.exit()` rejects a single trailing
+  argument (`trail_points`, `trail_price` or `trail_offset`) without
+  `profit`, `loss`, `limit` or `stop` with `PF-E2094`. Both used to compile;
+  TradingView refuses them with `CE10041` and `CE10042`
+  ([#688](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/688)).
+- `PF-W2015` now warns when `strategy.exit` uses the same literal ID
+  with and without `from_entry`. The warning lists the calls by line
+  because results may differ from TradingView's.
+- `math.round_to_mintick` and `math.round` with a precision now round a
+  value halfway between two steps away from zero, as TradingView does.
+  Order fill prices keep their own rounding
+  ([#676](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/676)).
+- The Python source archive now includes `AGENTS.md`, so the links to the
+  emission invariant in the README and contributor guide work offline.
+- The reference now explains which calls use an execution window as of
+  1.16.0. When a chart `if` or `else` block runs `ta.lowest(src, length)`
+  or `ta.highest(src, length)`, the window counts the call's own executions,
+  including in nested blocks, local declarations and `?:` arms inside a
+  block. `ta.highestbars` keeps the direct reassignment rule
+  ([#579](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/579)).
+- Alternate symbol warnings now name the call that made the request,
+  including `request.security_lower_tf`
+  ([#646](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/646)).
+- `syminfo.main_tickerid` preserves digits outside a numbered `!` suffix.
+  Array selections keep their type through history reads, and `str.match`
+  counts UTF-16 units even with more than 128 distinct non-ASCII units.
+  Invalid Unicode in a string spanning lines highlights its opening
+  delimiter. Trace pragmas bind stateful `ta.*` calls and their arguments.
+  `request.security` follows scalar copy dependencies through declarations
+  missing from the expression map
+  ([#393](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/393),
+  [#435](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/435),
+  [#492](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/492)).
+- Array functions and methods honor named arguments, including the bias
+  for variance, standard deviation and covariance, the rank for min and
+  max, and the separator for join
+  ([#634](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/634)).
+- With a rank, `array.min` and `array.max` now put missing values last
+  and return `na` when the rank selects one in an `int` array, as they
+  already did for `float` arrays
+  ([#646](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/646)).
+- When the analyzer binds `plotbar` or `plotarrow` to a script function,
+  the emitter now uses its return value in assignments and expressions
+  ([#620](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/620)).
+- Number formatting prints `NaN` for either sign of infinity. Ordered
+  comparisons keep the sign of an infinite `float` or `int` even when
+  the engine treats infinity as `na`
+  ([#643](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/643)).
+- Maps can hold objects of a user-defined type, including in declarations
+  and function parameters. A fill recalculation restores which object each
+  key referred to, and the object's arena restores its fields. This needs
+  the [engine's map reference support](https://github.com/pineforge-4pass/pineforge-engine/pull/1573)
+  ([#622](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/622)).
+- `array.new_color` builds a packed color array with the same fill as
+  `array.new<color>`. Array functions such as `array.size` and `array.includes`
+  now read an array supplied by name just as they read a positional array
+  ([#620](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/620)).
+- History reads of numeric `strategy.*` variables now sample the same value
+  as a direct read. This also covers trade counts and average prices
+  ([#625](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/625), [#630]).
+- `request.security` keys include the requested currency when one is given.
+  When registering a feed for another symbol, the emitter now passes a
+  positional `ignore_invalid_symbol` argument through just like the named
+  argument, even when currency is omitted ([#630]).
+- With [#630], the emitter diagnoses constructs it used to lower to a made-up
+  value or stop on with an internal exception: an unknown member of
+  `chart` or `timeframe` (`PF-E5036`); an unknown `map.*`, `array.*`,
+  `timeframe.*` or `color.*` function or trade accessor in a switch arm,
+  where the support checker only warns (`PF-E1057`, `PF-E1056`,
+  `PF-E1052`, `PF-E1053`, `PF-E1045`); an unknown `syminfo.*` member, a
+  bare `barssince(...)` or an unknown `strategy.*` function in a switch
+  arm, with the support checker's own codes (`PF-E1081`, `PF-E1040`,
+  `PF-E1045`); `strategy.opentrades.exit_*` (`PF-E1044`), since the
+  [Pine v6 reference](https://www.tradingview.com/pine-script-reference/v6/#fun_strategy.closedtrades.exit_price)
+  lists the exit accessors on `strategy.closedtrades` only; a color builder, the
+  `color()` cast or an array function called without a required argument
+  (`PF-E2025`).
+
+- `ta.range`, `ta.stoch` and `ta.wpr` calls with a constant length inside an
+  `if` block now use the fixed-window class, so they count only the bars on
+  which the call runs
+  ([#586](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/586), [#630]).
+- A helper called inside the arms of a `?:` in `request.security` now reads
+  the history of its requested call for a derived scalar argument, as it does
+  outside a conditional; deeper or stateful arguments in the arms are still
+  refused
+  ([#466](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/466), [#630]).
+- A `request.security` timeframe built from correlated ternaries no longer
+  registers periods that no bar can request; conditions whose values can
+  change between reads, including written variables and function calls, keep
+  every possible pairing of the arms
+  ([#604](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/604), [#630]).
+- `strategy.order` passes its comment to the engine, so the entry keeps it as
+  its signal text, and the support check no longer reports the comment as
+  unsupported
+  ([#592](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/592), [#630]).
+
+## 1.16.0 — 2026-12-10
+
+- When a non-`var` top-level scalar changes only after `request.security`,
+  the call reads its declaration value on the requested bar, directly or
+  through a copy. `PF-W2014` names the later writer. A plain assignment
+  before the copy and the call takes effect on the requested bar
+  ([#530](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/530)).
+- An assigned `if` or `switch` is refused with `PF-E5102` when an arm stores a
+  value of any type, not only a string, into a variable that a later
+  `request.security` call reads, and the script reads the assigned result.
+  This covers every arm of a declaration and the first arm of a
+  reassignment; a reassignment is refused at its own line
+  ([#538](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/538)).
+- The time element of a tuple returned by `request.security` keeps the full
+  millisecond timestamp (it was cut to 32 bits) and is `na` before the first
+  requested bar
+  ([#572](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/572)).
+- `time_tradingday` reads the engine's symbol calendar when the engine offers
+  it, so a night session that opens the evening before an exchange holiday
+  names the next open day; with an older engine, and inside a
+  `request.security` call on another symbol, it keeps its earlier value
+  ([pineforge-engine#1385](https://github.com/pineforge-4pass/pineforge-engine/issues/1385)).
+- `ta.highest`, `ta.lowest` and `ta.highestbars` called inside a condition no
+  longer count a missing source as one of their last N samples, and the offset
+  form reports the newest of equal extremes
+  ([pineforge-engine#1404](https://github.com/pineforge-4pass/pineforge-engine/issues/1404)).
+- `strategy(calc_on_every_history_tick = true)` now reaches the engine: the
+  generated strategy sets `calc_on_every_history_tick` in its configuration,
+  with `varip_storage` stating that `varip` state stays outside the rollback
+  checkpoint, so the script runs on each history tick of a bar as on
+  TradingView, with `var` state rolled back between a bar's executions. The
+  setting no longer raises the "not emulated" warning `PF-W1554` (the code
+  stays in the catalog). Trades of such a strategy can change. Requires an
+  engine whose `PineStrategyConfig` has both fields; regenerate C++ and
+  relink
+  ([#598](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/598)).
+
+## 1.15.0 — 2026-12-02
+
+- `timeframe.from_seconds()` is no longer refused at translation. It returns the shortest timeframe at least as long as the count of seconds, at most `12M`, the larger unit winning a tie (86,400 is `1D` and 604,800 is `1W`), except where TradingView was measured to answer otherwise: there the count is rounded up to whole minutes below one day and to whole days from one day on, and an exact multiple of 2,628,003 seconds is that many months. Counts TradingView has not been measured on follow the first rule ([#431](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/431), [#508](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/508)).
+
+- `strategy.risk.*` calls whose first argument is written by name (`count =`, `value =` or `contracts =`) now generate the same `set_pine_risk_*` calls as positional ones. Except for `strategy.risk.allow_entry_in(value = ...)`, such a call used to stop the transpiler with an internal error naming the unhandled `strategy.risk.*` call; positional calls are unchanged ([#539](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/539), [#540](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/540)).
+
+- `strategy(backtest_fill_limits_assumption = N)` with a positive whole `N` now reaches the paired engine: the generated strategy sets it in its configuration, so a limit order fills only once the price passes the limit by `N` ticks, as on TradingView. The generated code used to leave it unset. Requires the paired engine 1.15.0; regenerate C++ and relink ([#552](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/552)).
+
+- A negative literal quantity in `strategy.entry`, such as `strategy.entry("L", strategy.long, qty = -1)`, now fails with `PF-E2098` at the literal, naming `strategy.entry()` and `qty`; it used to compile and place a 1-unit order. TradingView refuses it with `CE10039`. `qty = 0`, a small positive literal such as `qty = 1e-9`, and a quantity that is negative only when computed at run time compile as before ([#565](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/565), [#567](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/567)).
+
+- A script variable declared with the name of a built-in variable such as `close`, `high` or `hl2` now reads its own value. It used to read the built-in value without an error, also through `high[0]` inside a `ta.*` call and inside `request.security` ([#423](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/423), [#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
+
+- A variable declaration initialized by an `if` or `switch` whose present
+  branches all return nothing now fails with `PF-E5100` at the `if` or
+  `switch`. TradingView refuses the same declarations with `CE10098`
+  ([#560](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/560)).
+
+- Reassigning with `:=` from an `if` or `switch` whose present branches all
+  return nothing now fails with `PF-E5101` at the selection. TradingView
+  refuses the `if` form with `CE10173`
+  ([#561](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/561)).
+
+- An `if` or `switch` whose result is assigned now fails with `PF-E5102`
+  when one of its arms stores a string into a variable that
+  `request.security` reads and the script reads the assigned variable.
+  TradingView refuses these with `CE10098` for a declaration and `CE10173`
+  for a reassignment; the store belongs in a separate statement outside
+  the selection
+  ([#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
+
+- Generated Pine loops now report the chart bar index and Pine source
+  line when a clock sample reaches `loop_timeout_ms` (default 2000 ms per
+  loop entry). A loop samples every 256 iterations across entries on a bar.
+  The worst case for the added clock overhead is a short inner loop inside
+  a tight outer loop: every inner entry costs one clock read.
+  Regenerate C++ and relink to apply the watchdog
+  ([#440](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/440)).
+
+- A direct same-symbol daily `request.security(..., close,
+  lookahead = barmerge.lookahead_on)` now reads the paired engine's historical
+  chart publication for [issue #694](https://github.com/pineforge-4pass/pineforge-engine/issues/694) case 5. This emitted C++ requires
+  `PINEFORGE_HAS_SECURITY_CHART_PUBLICATION_V1`; offset payloads and other
+  request shapes retain their existing route. Regenerate and relink with the
+  paired engine.
+- `request.security` statement replay for later stores now replays top-level
+  `for`, `while` and `switch` writers (including `break`/`continue` and
+  non-`var` locals) on the requested clock without warning, and tuple-declared
+  names that join through the unread-declaration rule stay outside replay only
+  when the request itself reads their history (a chart-only history read no
+  longer blocks joining) or when the tuple name is read before its
+  unconditional overwrite. Shapes that statement replay still cannot emit fall
+  back to reading the chart value and emit compile-time warnings stating that
+  the requested value may differ from TradingView's: `PF-W2010` for an
+  unreplayable `for`, `for...in`, `switch` or `while` writer (such as
+  `for...in`, a `switch` expression used as a value, or a loop/switch with a
+  persistent `var` local) and `PF-W2012` for a write inside an `if` expression
+  used as a value
+  ([#526](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/526),
+  [#528](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/528)).
+- When a `request.security` replay reads the history of a tuple-declared
+  variable, PineForge now warns with `PF-W2013`: the tuple declaration
+  cannot be replayed with history, so the request reads the chart history
+  instead and the requested value may differ from TradingView's
+  ([#564](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/564)).
+- A non-`var` top-level scalar variable declared before `request.security` and
+  first reassigned only after the request (read directly or through a top-level
+  scalar copy, with plain or loop writers after the call) now replays its
+  pre-call declaration on the requested clock and returns the requested value
+  at offset 0 instead of the chart value, extending the value-copy boundary
+  introduced in
+  [#393](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/393).
+  When a copied source's pre-call declaration cannot be emitted by statement
+  replay (for example a tuple declaration), PineForge keeps reading the chart
+  value and emits compile-time warning `PF-W2011`. Caveat for history reads:
+  because post-call reassignments of such a non-`var` variable are not
+  replayed, a non-zero history read (such as `x[1]`) inside `request.security`
+  reads the prior requested bar's pre-call declaration value rather than its
+  post-reassignment end-of-bar value
+  ([#526](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/526),
+  [#530](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/530)).
+- In the then body of a top-level chart `if`, a direct reassignment such as
+  `x := ta.lowest(src, length)` uses the last `length` executions. This covers
+  `ta.lowest` and `ta.highest` with literal, input, simple or series lengths,
+  and `ta.highestbars` with simple or series lengths. Its offset counts chart
+  bars back to the winning execution, including skipped bars
+  ([#458](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/458)).
+- `ta.sma` called more than once on a bar, for example inside a `for` loop or
+  in a function a loop calls, now keeps one sample per bar for that call: the
+  input of the bar's last call, as TradingView does. Its window holds the
+  last `length` bars' samples. Every call used to add its input, so the
+  window held the last `length` call inputs, across bars, and the result
+  differed from TradingView on every bar where the call ran more than once,
+  with no message. This covers a constant, input, simple or per-bar length.
+  A `ta.sma` call that no loop reaches emits the same C++ as before, and
+  every other `ta.*` function called from a loop is unchanged. Regenerate
+  C++ and relink to apply the fix
+  ([#502](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/502)).
+- `ta.lowest` and `ta.highest` reassigned in the then body of a top-level
+  `if`, the form that uses the last `length` executions (#458, above), now
+  stop the run on the call's first execution when a constant or input length
+  is zero or less, as on TradingView, with its text for the call ("Invalid
+  value of the 'length' argument (0) in the 'lowest' function. It must be >
+  0."). Such a call used to return `na` on every bar and keep running. The
+  generated call now passes its length to the window as well; a valid length
+  computes what it computed before. `ta.highestbars` in the same form keeps
+  returning `na` for such a length: TradingView's answer there is not
+  measured. Regenerate C++ and relink
+  ([#503](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/503)).
+- `// @pf-trace` now reads prior values of `time`, `time_close`, `bar_index` and other built-in series even when only the pragma indexes them. An indexed built-in without traceable history reports an error at the pragma ([#486](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/486)).
+
+- `// @pf-trace` can now read bar history such as `close[1]` even when the strategy body never reads that history ([#482](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/482)).
+
+- A `// @pf-trace` expression that reads the history of a scalar built-in, such as `time[1]`, `bar_index[1]` or `strategy.position_size[1]`, now reads the same history buffer as the strategy body. An indexed built-in that has no history is reported as `PF-E5099` instead of tracing its current value ([#486](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/486)).
+
+- String variables named after calendar built-ins, such as `second` or `minute`,
+  now compile when concatenated with another string.
+- `ta.pivothigh` and `ta.pivotlow` accept a `leftbars` or `rightbars` that
+  changes from bar to bar, in both overloads. Such a call used to be refused
+  with `PF-E5009` ("Unsupported TA constructor length"); it now reads its
+  source and both strengths on every call. Calls with constant or input
+  strengths emit the same C++ as before.
+- `ta.mom` and `ta.roc` read `source[length]` by bar position, as TradingView
+  does: a bar whose source is `na` keeps its place, and the call returns `na`
+  when the current value or the value `length` bars back is `na`. They used to
+  count back over present values, which read an older value for the `length`
+  bars after an `na` bar. Results change only for a source that has an `na`
+  bar after its first value. A call that runs only on some bars and reads its
+  own held source (below `and`, `or` or `?:`, or in a top-level `if` block) is
+  unchanged. Requires the `PineMom` and `PineRoc` APIs in
+  `pineforge/source/pine_ta_length.hpp`; regenerate C++ and relink.
+- A `ta.supertrend` call whose factor and ATR period are constants or inputs
+  now stops the run on its first execution when the factor is zero or less or
+  the ATR period is zero or less, with the error a factor that is not a
+  constant already raised ("Invalid value of the 'factor' argument (0) in the
+  'supertrend' function. It must be > 0."). Such a call used to compute.
+  Valid arguments compute what they computed before. Generated code uses the
+  paired engine's `PineFixedSupertrend` for these calls, including helper and
+  requested-context copies and precalculation, and requires
+  `PINEFORGE_HAS_PINE_FIXED_SUPERTREND` from
+  `pineforge/source/pine_ta_length.hpp`; regenerate C++ and relink.
+- `ta.vwma` follows TradingView's definition, `ta.sma(source * volume, length)
+  / ta.sma(volume, length)`, with each of the two averages skipping an `na`
+  value on its own. On a bar whose source is `na` the call used to return
+  `na`; it now returns the held average of `source * volume` over the new
+  average of `volume`, and the two averages cover different bars until
+  `length` further bars with a source have arrived. On a feed with no `na`
+  source the results can differ from the earlier ones only in the last digit
+  of a double. Generated code uses the paired engine's `PineFixedVwma`, which
+  wraps `PineVwma` (see the fixed-length entry below), from
+  `pineforge/source/pine_ta_length.hpp`; regenerate C++ and relink.
+- `ta.iii` and `ta.wvad` are `na` on a bar whose high equals its low, as on
+  TradingView; they used to be 0 there. A bar with a range keeps its value,
+  a genuine 0 included. Generated code uses the paired engine's `PineIii` and
+  `PineWvad` and requires `PINEFORGE_HAS_PINE_FLAT_RANGE` from
+  `pineforge/source/pine_ta_flat_range.hpp`; regenerate C++ and relink.
+- `ta.sar`, `ta.dmi`, `ta.mfi`, `ta.rci` and `ta.cci` are built from the paired
+  engine's Pine-layer types `PineSar`, `PineFixedDmi`, `PineFixedMfi`,
+  `PineRci` and `PineCci`, which apply the Pine rule where the engine's own
+  class differs (`PineFixedDmi` and `PineFixedMfi` wrap `PineDmiReference` and
+  `PineMfi`, which hold the rule; see the fixed-length entry below). Results
+  change only on these bars, and in what follows from them:
+  `ta.sar` compares prices as a Pine relational operator does, so two values
+  within 1e-10 of each other read as equal; `ta.dmi` keeps both directional
+  indices on a bar whose averaged true range is zero, where all three results
+  used to be `na`, and ADX takes its step on that bar; `ta.mfi` has its first
+  value on bar `length - 1`, one bar earlier; `ta.rci` is `na` through bar
+  `length - 1`, one bar longer; `ta.cci` is 0 on a window whose mean deviation
+  is zero within 1e-10, where it used to divide by a rounding residue.
+  Generated code includes `pineforge/source/pine_ta_length.hpp` for the first
+  four and `pineforge/source/pine_ta_cci.hpp` for `ta.cci`, and reserves the
+  names `PINEFORGE_HAS_PINE_SAR`, `PINEFORGE_HAS_PINE_DMI_REFERENCE`,
+  `PINEFORGE_HAS_PINE_MFI`, `PINEFORGE_HAS_PINE_RCI` and
+  `PINEFORGE_HAS_PINE_CCI`. Generated code that declares `PineSar`, `PineRci`
+  or `PineCci` requires `PINEFORGE_HAS_PINE_SAR`, `PINEFORGE_HAS_PINE_RCI` or
+  `PINEFORGE_HAS_PINE_CCI` after the include: an engine whose header lacks
+  the type stops the build at an `#error` that names the macro. An engine
+  without the header file itself (`pineforge/source/pine_ta_cci.hpp` for
+  `ta.cci`) stops earlier, at the `#include`. Regenerate C++ and relink.
+- A chart call whose length the script computes on each bar is no longer
+  refused with `PF-E5009` for `ta.wma`, `ta.vwma`, `ta.alma`, `ta.linreg`,
+  `ta.bb`, `ta.bbw`, `ta.stdev`, `ta.variance`, `ta.dev`, `ta.range`,
+  `ta.median`, `ta.mode`, `ta.percentrank`,
+  `ta.percentile_linear_interpolation`, `ta.correlation`, `math.sum`,
+  `ta.stoch`, `ta.cci`, `ta.mfi`, `ta.mom`, `ta.roc`, `ta.cmo`, `ta.wpr`,
+  `ta.cog`, `ta.rising` and `ta.falling`, nor is a per-bar stdev multiplier of
+  `ta.vwap`'s bands. TradingView compiles these calls. Each is lowered to the
+  function's `pineforge::source::Series*` class of the paired engine, which
+  takes the length (for `ta.vwap`, the multiplier) on every call; a length
+  that never changes gives the fixed-length call's values. Generated code
+  includes `pineforge/source/pine_ta_series_ma.hpp`,
+  `pine_ta_series_stats.hpp` or `pine_ta_series_osc.hpp` for the classes it
+  uses and requires each class's `PINEFORGE_HAS_PINE_SERIES_*` macro; those
+  names are now reserved. A constant or input length keeps its fixed-length
+  class. Still refused: such a length inside `request.security`, one a
+  function receives from its caller, one that reads a script-level `var` not
+  shown to change, a call a loop runs (one written inside a loop, with a
+  loop-counter length for example, or in a function or method that a loop
+  calls, itself or through other functions: the call runs once on every pass,
+  and no TradingView value of such a call is recorded), and any other
+  argument of these calls that varies by bar (the `mult` of `ta.bb`, for
+  example, which TradingView refuses too).
+- A `ta.linreg` `offset` that varies by bar, which TradingView refuses, is now
+  refused with `PF-E5009`; it used to be read on every bar. A constant or
+  input offset is unchanged.
+- `ta.rma`, `ta.sma`, `ta.rsi`, `ta.atr`, `ta.hma`, `ta.vwma`, `ta.mfi`,
+  `ta.highest`, `ta.lowest`, `ta.highestbars`, `ta.lowestbars` and `ta.dmi`
+  with a constant or input length of zero or less now stop the run on the
+  call's first execution, as on TradingView, with its text for the call
+  ("Invalid value of the 'length' argument (0) in the 'sma' function. It must
+  be > 0."; `ta.rsi` names the argument `y`, `ta.atr` the function
+  `'atr'->'rma'`, `ta.vwma` `'vwma'->'sma'`, and `ta.dmi` its two lengths
+  `DI Length` and `ADX Smoothing`). Such a call used to compute: `na` on every
+  bar for most of them, 100 for `ta.mfi`, and no defined value for `ta.sma`
+  and `ta.vwma`. A valid length computes what it computed before. Generated
+  code declares these calls with the paired engine's `PineFixedRma`,
+  `PineFixedSma`, `PineFixedRsi`, `PineFixedAtr`, `PineFixedHma`,
+  `PineFixedVwma`, `PineFixedMfi`, `PineFixedHighest`, `PineFixedLowest`,
+  `PineFixedHighestBars`, `PineFixedLowestBars` and `PineFixedDmi` (those of
+  `ta.vwma`, `ta.mfi` and `ta.dmi` wrap `PineVwma`, `PineMfi` and
+  `PineDmiReference`), including helper and requested-context copies, a
+  simple length and precalculation, and requires
+  `PINEFORGE_HAS_PINE_FIXED_LENGTH` from
+  `pineforge/source/pine_ta_length.hpp`; that name is now reserved. A length
+  the script computes on each bar keeps its series class. A `ta.lowest` or
+  `ta.highest` call that uses the last `length` executions of a top-level
+  `if` body (#458, above) is not declared with these types on the chart; with
+  a constant or input length of zero or less it stops the same way (#503).
+  Regenerate C++ and relink.
+- Generated code requires a `PINEFORGE_HAS_PINE_*` feature macro after an
+  engine header's include only when it declares an object of the type the
+  macro stands for (the type itself, or the object a simple length builds on
+  the call's first execution). A script whose only call of such a function
+  declares another type or none used to carry the `#ifndef` / `#error` guard
+  as well: a call with a per-bar length (it declares the function's
+  `Series*` class, which keeps its own macro), a `ta.lowest` or `ta.highest`
+  call that uses the executions of a top-level `if` body, a `ta.supertrend`
+  whose factor is not a constant or an input, and a call in a function the
+  script never calls. This covers `PINEFORGE_HAS_PINE_SAR`,
+  `PINEFORGE_HAS_PINE_RCI`, `PINEFORGE_HAS_PINE_CCI`,
+  `PINEFORGE_HAS_PINE_FIXED_LENGTH`, `PINEFORGE_HAS_PINE_FIXED_SUPERTREND` and
+  `PINEFORGE_HAS_PINE_FLAT_RANGE`. The include lines are unchanged. A script
+  that declares the type keeps its guard; the fixed-length guard, one macro
+  for twelve types, now stands with the first of them the script declares.
+- A `ta.*` call in a `?:` arm or on the right of `and` or `or`, with no `[]` read on the call, now computes the same values in a run that may precalculate (no bar magnifier, empty timeframes) as in every other run: it is evaluated only on the bars that reach it. Such a run used to fill the call on every chart bar, so with `y = bar_index % 2 == 0 ? ta.sma(close, 3) : na` the closes of the odd bars entered the average. This applies to every `ta.*` function; `ta.ema`, and `ta.sma` on the right of `and`, already behaved this way. Unconditional calls and calls read with `[]` are unchanged.
+- An untyped user function now receives the fractional result of an array
+  calculation even when another call passes an integer. Previously, a median
+  of `2.5` could arrive as `2`, changing formatted comments and order quantities
+  calculated inside the function ([#476](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/476)).
+
+- Both strategy conversions and `request.currency_rate` use the host's rate in effect on each bar for the chart and account currencies, in either direction. Without a rate for the pair the request stops the run with the currency-conversion error, or returns `na` with a run warning when `ignore_invalid_currency` is true; other pairs still stop the run ([#376](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/376)).
+
+- The `PF-W1544` warning for recorded earnings, dividends, splits and financial
+  data now explains that the request returns `na` for a bar without a recorded
+  value ([#459](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/459)).
+
+- `PF-W1520` now says that `syminfo.mincontract` is `na` unless the run
+  declares a value for `mincontract` in its symbol metadata. The warning code
+  and runtime behavior stay the same ([#459](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/459)).
+
+- `PF-W1520` also covers other symbol fields that the run can supply, such as
+  `syminfo.employees`. `PF-W1521` and `PF-W1522` say which field PineForge
+  returns `na` for. A condition such as `na(syminfo.pricescale)` can still
+  be true.
+
+- The collection-history diagnostics `PF-E6067`, `PF-E6068`, `PF-E6069`, `PF-E6072`, `PF-E6073`, `PF-E6074` and `PF-W5010` no longer show a path into PineForge's test fixtures, their messages are reworded, and so is the explanation of `PF-W5010`. Their codes, arguments and severities stay the same ([#459](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/459)).
+
+- A TA length held in a never-reassigned top-level `var int` literal is no longer refused with PF-E5092 when the script also declares a `method`; a script that declares a user function, `type` or `enum` still refuses it ([#422](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/422)).
+
+- `timeframe.in_seconds(size)` accepts a function-local `var string size`, even though `size` is also a Pine namespace ([#424](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/424)).
+
+- `str.substring` now stops the run when the begin position is after the end position, and counts a `na` begin or end as 0, as TradingView does ([#382](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/382)).
+
+- `str.trim` also removes the other white space and line terminators of the ECMAScript `trim` set, such as U+3000 and U+FEFF, which TradingView removes. It previously removed only space, tab, LF and CR ([#382](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/382)).
+
+
+- `str.upper` and `str.lower` now apply the Unicode case mappings (Unicode 15.0, no locale rules), including é and É, ß to SS and the final sigma, where they previously changed only ASCII letters ([#382](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/382)).
+
+- A script whose only `str.length`, `str.pos`, `str.match` or `str.substring` call is inside a non-constant `request.security` timeframe no longer fails to build: the helper block that those calls need is kept.
+
+- A compound argument that is passed to a function whose TA length uses the parameter keeps its grouping. With `f(simple int n) => ta.sma(close, 2 * n)`, `f(1 + 2)` builds the length 6, not `2 * 1 + 2 = 4`, and `f(2 - 2)` with `ta.ema` stops like `f(0)` instead of building a length of 2; an argument that is an identifier or a literal generates the same code as before ([#427](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/427); see also [#291](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/291)).
+
+- `math.round` in a constant TA length rounds like TradingView, half away from zero (and decimal-aware with a precision): `ta.sma(close, math.round(9 / 2))` is `ta.sma(close, 5)`, `ta.ema(close, math.round(2.5))` is `ta.ema(close, 3)`, and `ta.ema(close, 1 - math.round(0.5))` stops; the constant folder used Python's rounding (4, 2 and 1). The same rule applies to every constant the generator folds with `math.round` or `round`, including negative ties (`math.round(-2.5)` is -3) ([#428](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/428); see also [#291](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/291)).
+
+- A TA length inside a `request.security` payload that reads a timeframe built-in is sized in the requested context, like the rest of the payload, when the request's timeframe is known before the first bar (a literal, or a value chosen from a closed set of timeframes): `request.security(syminfo.tickerid, "D", ta.sma(close, timeframe.isdaily ? 5 : 3))` is `ta.sma(close, 5)` and `ta.ema(close, timeframe.isdaily ? 0 : 3)` stops; both used the chart's timeframe. A request whose timeframe is chosen at run time from an open set of values now sizes such a length in the requested context too, once for each timeframe it requests, when the request for that timeframe is first created: with a run-time-chosen `"D"` on a chart that is not daily, `ta.sma(close, timeframe.isdaily ? 5 : 3)` is `ta.sma(close, 5)` whether the payload holds the call, passes the length to a function, or calls a function that holds it. The direct form used the chart's timeframe (`ta.sma(close, 3)`), and the two function forms did not build. Other ways for such a request to reach the built-in are not tested and can still size from the chart's timeframe ([#429](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/429), [#438](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/438), [#445](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/445); see also [#291](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/291)).
+
+- String literals containing lone surrogate code points now produce a located compile diagnostic (`PF-E0046`) instead of escaping `transpile()` as `UnicodeEncodeError` ([#435](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/435)).
+
+- `array.new<T>(size, ...)` and its supported typed aliases create an empty
+  array when `size` is `na`, and execution continues. A non-`na` size that is
+  not finite, is negative, or exceeds the runtime container's limit stops the
+  run. See [Array constructor sizes](docs/reference/support-contracts.md#array-constructor-sizes)
+  (#436). This behavior dates to 1.11.0
+  ([#327](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/327)).
+
+- Stable TA length expressions preserve the required space after the Pine `not` operator when their runtime reset is reconstructed.
+
+- `strategy.risk.allow_entry_in()` now reports `PF-E2097` at the call in local scope, matching TradingView. Move the call to global scope ([#434](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/434)).
+
+- `CompileError` preserves its message and diagnostics when sent from a Python process pool, so a refused script no longer breaks unrelated tasks, and `CodegenInvariantError` keeps its message through a pickle round trip ([#457](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/457)).
+
+- A call of a user function that keeps state of its own (for example a `var`, a history read of one of its variables, or a `ta.*` call), read with `[]` in a ternary arm or on the right of `and` or `or` in a statement of the top level or of a function body, now runs before the branch is chosen, which matches the TradingView trade counts and net profit reported in #456. This applies only when the call passes every parameter positionally with names, literals and operators, and the function and the functions it calls assign only their own variables and call only `ta.*`, `math.*`, `str.*`, the time, timeframe, cast and `na`/`nz`/`fixnan` built-ins, each other, and `array.*` functions on arrays they create; quirk 15 of `docs/reference/known-codegen-quirks.md` gives the exact conditions. Calls without `[]`, reads inside `if`, `switch` or loop blocks, methods, and functions that place orders, alert, log, call `runtime.error`, draw, use tables, requests, maps, matrices or `varip`, write outside their own variables, read an object field or a `strategy.*` variable, or read or iterate a collection they did not create keep lazy evaluation ([#456](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/456)).
+
+- Numeric inputs with positional options compile with their choices in the declared order, and bare `input()` preserves string defaults it can resolve at translation time.
+
+- Bare `input()` follows immutable string aliases, through a flat chain of up to 512 declarations and for a string without a NUL character. Constant comparisons that the generator evaluates, for a bare `input()` default and for the other constants it folds (such as `strategy()` parameters, history offsets and constant request timeframes), treat float operands within the inclusive `1e-10` band as equal, as the generated comparison does. A division or remainder in a bare `input()` default is computed as the generated code computes it, after both operands are converted to doubles.
+
+## 1.14.0 — 2026-11-20
+
+- Generated EMA, TSI, KC, KCW and MACD calls use the paired engine's checked
+  source adapters for fixed, input and simple lengths, including helper and
+  requested-context copies and precalculation. Invalid lengths are checked
+  when the call executes, including with an unavailable source. Keltner calls
+  restore their existing seeding context if validation throws. Requires the
+  `PineEma`, `PineTsi`, `PineKc`, `PineKcw` and `PineMacd` APIs in
+  `pineforge/source/pine_ta_length.hpp`; regenerate C++ and relink.
+
+- `ta.sma` accepts supported lengths that vary by bar, including lengths from inline inputs, local variables, and loop counters. Unsupported lengths that depend on `var` or `varip` still report an error, and tuple declarations that reuse a parameter name in the same function body are rejected before C++ is generated. This also fixes Unicode handling in `str.match` and `na` separators in `str.split`.
+
+- A chart `ta.sma` length that varies by bar is no longer refused with `PF-E5092` because one of the names it reads is a script-level `var` or `varip`: with `var int base = 2` and `n = base + bar_index % 2`, `ta.sma(close, n)` averages each bar's own window, and so does a `var` length that the script reassigns from its own value (`p := p + 1`). A `var` or `varip` length that is not shown to vary by bar keeps its previous handling (the constructor for an admitted literal or an input, the refusal otherwise), as do a `request.security` copy and a length that a function receives from its callers.
+
+- `strategy.convert_to_account` and `strategy.convert_to_symbol` now warn in the run report and return the input unchanged, still in its original currency, when no conversion rate is available ([#376](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/376)).
+
+### Known issues
+
+- Fractional arguments to user functions can be truncated. When an untyped
+  function parameter receives a fractional value at one call site and an
+  integer at another, the fraction can be lost before the function runs. This
+  can change an order quantity: for example, doubling 2.5 can place an order
+  for 4 units instead of 5. The first affected release is 1.13.0. There is no
+  verified workaround. Fixed in the next release for the reported forms. The
+  same truncation remains when the argument's array type cannot be proven from
+  syntax (for example values read through `array.get`, `map.get`, UDT fields
+  or `for … in` elements); that case is tracked in [#490](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/490)
+  ([#476](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/476)).
+
+## 1.13.0 — 2026-11-18
+
+- Strategy sizing constants retain their string values in expressions, aliases
+  and helper calls. Host order and risk settings convert these values to their
+  numeric representation only at the setting boundary.
+
+- `timeframe.in_seconds` and `timeframe.change` resolve an evaluated empty
+  string to the chart period, including input, variable, function-return and
+  named arguments. The argument is evaluated once, and nonempty strings keep
+  their explicit period. Bare `na` remains accepted; the value returned by
+  `timeframe.change(na)` is still awaiting verification against TradingView.
+  Non-string timeframe arguments are refused before C++ emission with the
+  stable `PF-E2095` type diagnostic and a source location, including input
+  values, reassignments, indicator results and helper parameters. Equally
+  specific diagnostic templates distinguish primitive types from qualifiers
+  using their catalog argument kinds. Dotted builtin signatures retain supplied
+  arguments, including escaped string literals and VWAP anchors. (#394)
+
+- Script identifiers spelled like integer-to-float conversion temporaries,
+  including the underscore suffixes of nested conversions, now use the
+  generator's reserved-name escaping.
+
+- Reference-typed UDT fields keep their type when initialized or reassigned
+  with `na`, including array defaults. Drawing handles cross user-function
+  and tuple boundaries by value, and `label(na)` produces a missing label
+  handle. Polyline locals, arrays, fields and delete methods retain opaque
+  handles and argument evaluation while rendering remains a visual no-op.
+
+- Generated function variants and persistent local copies avoid authored and
+  generated member names, including names ending in `_cs1` and composed names
+  that overlap collection-history or requested-context storage. Persistent
+  declarations in sibling blocks also retain distinct storage when a script
+  uses their generated spelling. Declarations, calls and history storage use
+  the same allocated identities, including when selecting reachable variants
+  for emission. Regenerate C++ and relink affected strategies.
+
+- Persistent declarations accept a type qualifier after `var` or `varip`.
+  Lower-timeframe requests return independently typed arrays for inline and
+  helper-returned tuple payloads.
+
+- Complete nested indentation levels can combine tabs and spaces. Requested
+  `na`/`nz` helper parameters retain their bindings beside time operations;
+  global tuple declarations and their member histories share one requested
+  sample. Uncalled forwarding helpers no longer allocate unresolved TA buffers
+  for their unreachable call variants (#372). Bare tuple-element history
+  payloads retain their located refusal. Tuple histories rendered through the
+  expression visitor, including reads through globals, retain their chart
+  series and warning. Resolvable variants of a reachable helper retain their
+  TA state even when registered through an uncalled caller. Requested builtin
+  tuples reuse their existing sampled results, and mixed-clock tuple history
+  uses the registered history diagnostic.
+
+- Built-in size, position, line/label style and shape constants retain their
+  string values in variables, selections, function arguments and returns, and
+  string input defaults/options. This fixes ambiguous C++ assignments, NUL
+  strings, unsupported size inputs and null-pointer string construction (#389).
+  Sort-order constants retain their distinct `sort_order` identity through
+  defaults and comparisons; invalid string conversions are diagnosed at their
+  Pine location, including individual elements of string input options.
+  `array.sort_indices` honors a supplied sort direction.
+  Scalar function overloads no longer crash during type checking.
+  Regenerate C++ and relink affected strategies.
+
+- A zone name the engine rejects now makes calendar-form `timestamp()` stop the
+  run at its first evaluation, instead of silently calculating a UTC value.
+  The paired engine reports a typed timezone error identifying the failed bar.
+  An engine without the typed helper prints the text without the bar prefix, an
+  arm that paired releases do not meet. Accepted zones and UTC are unchanged;
+  the single `TIMESTAMP_REJECTED_ZONE_STOPS_RUN` switch restores the old behavior
+  (the compatibility macros stay in the output of a script that calls
+  `timestamp()` with a calendar). Not covered: the unchecked
+  `setenv("TZ", ...)` of the sealed branch and the restoring `setenv` or `unsetenv`
+  in the same lambda; on ENOMEM the environment stays unchanged and the conversion
+  silently uses the previous zone.
+  Setting the switch to `False` restores behavior, not the original emitted
+  bytes: the timezone macro block and newly reserved names remain.
+  Regenerate C++ and relink affected strategies.
+
+- User functions retain array, object and string result types through branch
+  returns and history clones. Untyped arguments retain collection element
+  types through nested calls and tuple bindings, and reassigned matrix locals
+  keep their initializer's matrix type. (#391)
+
+- Deeply nested user-function calls share type-inference work within each
+  expression query, including when a return type remains unresolved.
+
+- `array.sort_indices` returns integer indices, accepts typed `array<int>`
+  results and honors ascending/default or descending order in namespace and
+  method calls, including named arguments. Numeric `na` values sort last in
+  ascending order and first in descending order; string arrays use lexical
+  ordering. The source array is unchanged. (#392)
+
+- `request.security` keeps the requested-bar history and declaration-time
+  value of top-level scalar copies of persistent or reassigned globals,
+  including copy chains. A declared float copy preserves an integer source's
+  missing value, and replayed updates use the requested `bar_index`.
+  Compound assignments in requested selections retain the lexical binding
+  of their target and its request-owned `var` or `varip` storage.
+  See [#393](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/393).
+
+### Known issues
+
+- Fractional arguments to user functions can be truncated. When an untyped
+  function parameter receives a fractional value at one call site and an
+  integer at another, the fraction can be lost before the function runs. This
+  can change an order quantity: for example, doubling 2.5 can place an order
+  for 4 units instead of 5. The first affected release is 1.13.0. There is no
+  verified workaround. Fixed in the next release for the reported forms. The
+  same truncation remains when the argument's array type cannot be proven from
+  syntax (for example values read through `array.get`, `map.get`, UDT fields
+  or `for … in` elements); that case is tracked in [#490](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/490)
+  ([#476](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/476)).
+
+## 1.12.0 — 2026-11-12
+
+- Pine v6 reports located errors for a missing `color.new` transparency,
+  `fill(transp=...)`, calendar-number timestamp defaults in `input.time` with
+  a time zone string as the first timestamp argument or a `timezone` keyword,
+  literal plot widths below one, and variable or function declarations named
+  `range`.
+- `input.string`, `input.timeframe`, `input.symbol`, `input.session` and
+  `input.text_area` carry never-reassigned global string literals into defaults
+  and options, including var declarations; an unproven variable default is now
+  a located error instead of a silent empty default, while an option that
+  cannot be proven keeps the existing unsupported marker in the manifest.
+- Untyped history parameters now infer the enclosing call's primitive type
+  through immutable plain locals, fixed-result builtins and user-call variants
+  whose result the callee body proves, to the same type family as an explicit
+  parameter declaration.
+- Pine v6 now refuses an `if` or `while` condition whose numeric value comes
+  from a `ta.*` call or a built-in variable such as `strategy.position_size`,
+  as TradingView does. Use a comparison such as `ta.change(t) != 0` for a bool
+  condition. Bool overloads and Pine v5 libraries keep their existing behavior. (#361)
+- A Pine string literal that holds a NUL now keeps its whole length. Codegen
+  built every string literal with `std::string("...")`, which is made from a C
+  string and ends at the first NUL, so "a", NUL, "b" had length 1 (TradingView
+  gives 3), equalled its own one-letter prefix, and two literals that differed
+  only after the NUL compared equal. A literal with a NUL is now built with the
+  number of bytes it stands for; a literal without one is spelled as before, so
+  the generated code of every other script is unchanged. Not covered, and still
+  cut at the first NUL as before: the default and the options of the string
+  inputs (`input.string`, `input.symbol`, `input.session`, `input.timeframe`,
+  `input.text_area`), which the settings receipt and the manifest equal, an
+  input title, and the timeframe and footprint-column literals. One comparison
+  changes with it: a string input whose default holds a NUL no longer equals
+  the literal it was given, because the default is cut and the literal is not
+  (the two were equal before only because both were cut). A `var` that is read
+  with history and starts from a literal with a NUL was refused (its first
+  value put the NUL byte itself into the generated code); it now translates
+  and keeps the whole literal.
+- Direct retained record fields built from stable `var` arrays, and direct
+  plain `var` array aliases, stay live through their creation bar and then
+  keep their own copy of the array as it stood at the end of that bar; two
+  holders built from one array do not share it. `copy()` of such a record
+  keeps its existing compile error. Requested evaluations, collection
+  history, nested records and intrabar recalculations keep their previous
+  lowering. Regenerate C++ and relink affected strategies.
+- `str.split(source, "")` with an empty separator now returns one part per
+  UTF-16 unit, as TradingView does: "axb" gives three parts, an accent or a CJK
+  character between two letters three, an emoji between two letters four (an
+  emoji is a high and a low surrogate, each kept as its own three-byte part).
+  It returned the whole string as one part, even for plain ASCII. The empty
+  text still has one part, as in TradingView. A separator that is not empty
+  splits as before, through the engine.
+- A script variable spelled like one of the generator's tuple element bindings (`_tuple_result_0_elem_0`) now gets a private name instead of redeclaring the binding.
+- A local declared in a function or method and spelled like a built-in variable now keeps its own type, history storage and reads. Exceptions: a string local spelled like a price field (`open`, `high`, `low`, `close`, `hl2`, `hlc3`, `hlcc4`, `ohlc4`, `volume`) that is read with history in a function requested through `request.security` is still refused, as before; the support check still warns that `bar_index`, `last_bar_index` and `timenow` diverge from TradingView at every read of a local with that name; a script that declares the same built-in name in several callable shapes is accepted where an ordinary name is refused by the shared-Series check; and the confirmed-bar request receipt of a request inside the declaring function names the local by its internal storage spelling.
+- A function-local string read with history now keeps its string type in concatenations, so the emitted C++ joins the current and previous values without applying `std::to_string` to a string (#354).
+- A function or method parameter spelled like a built-in variable (`close`,
+  `high`, ...) now keeps its `[n]` history operator and gives the same values
+  as when the parameter has another name (#360).
+- A `var` declared in one block no longer shares storage with a plain variable
+  of the same name in a sibling block, so it keeps its value across runs (#359).
+- A float setting of a built-in indicator computed from an input now keeps
+  its fraction, as on TradingView: the multiplier of `ta.bb`, `ta.bbw`,
+  `ta.kc`, `ta.kcw` and the `ta.vwap` bands, the factor of `ta.supertrend`,
+  the arguments of `ta.sar`, and the offset and sigma of `ta.alma` (#362).
+  Regenerate C++ and relink affected strategies.
+- `str.length`, `str.pos` and `str.substring` now count and cut text in UTF-16
+  code units, as TradingView does: an emoji is two units and every other
+  character one. They counted UTF-8 bytes, so an accent counted 2, a CJK
+  character 3 and an emoji 4, and a position or a cut after such a character
+  was off by the extra bytes. The helpers are emitted into the generated file
+  only when its code calls one of the three functions (a call that is only a
+  plot argument emits nothing), so every other script keeps the text it had;
+  the engine is not involved. A cut between the two units of an emoji keeps
+  each half as its own three-byte sequence (the length of a half is one unit),
+  the form `str.split` gives its parts. Such a half never occurs inside a text
+  that holds the whole character, so three things differ from TradingView:
+  joining the two halves again, with `+` or `array.join`, does not give back
+  the original four bytes, so the joined text does not equal the original text;
+  a search for a half in the text it was cut from finds nothing (`str.pos`
+  returns -1, where the one byte the old cut gave was found at the same
+  position, and `str.contains` returns false); and a half is not equal to, or
+  at the start or end of, a part of that text that holds the whole character.
+  A begin position that lies inside the bytes of a text but past its units
+  (5 on "a", an emoji, "b") now stops the run; before, it returned the bytes
+  after that position.
+
+## 1.11.0 — 2026-11-09
+
+- `str.format_time` now uses TradingView's documented defaults when arguments
+  are omitted: `"yyyy-MM-dd'T'HH:mm:ssZ"` for the format and the exchange time
+  zone (`syminfo.timezone`) for the timezone. Pass `"yyyy-MM-dd"` and `"UTC"`
+  explicitly to restore the previous output. Regenerate C++ and relink
+  affected strategies.
+- A `when` argument on a strategy order call in Pine v6 now reports `PF-E2081`,
+  explaining that v6 removed the argument and recommending an `if` statement
+  around the call. Other unknown keywords keep `PF-E2027`.
+- Pine identifiers spelled like generated state members or helpers use the C++ name allocator, including history-bearing locals in requested helpers.
+- History retention can be selected with keyword-only `history_capacity`
+  in `transpile()`, `transpile_full()`, `transpile_with_request_inventory()`
+  and `gate/glue.py::transpile_json()`. The JavaScript worker template does
+  not pass this option. Without a Pine directive, large constant offsets
+  infer sufficient bare history and dynamic offsets select this package's
+  5000-slot retention default. Static operator overflow and invalid capacities
+  have typed diagnostics. Explicit runtime history bounds
+  stop with `pine_runtime_limit` and arguments `limit=max_bars_back`, `max=N`;
+  in-capacity warmup reads retain their missing-value behavior. A Pine
+  `max_bars_back` larger than `history_capacity` keeps its slots in the
+  stores, but the offset checks use `history_capacity` alone. Requested-helper
+  history references preserve their C++ members when a helper local or a
+  mutable global that the request reads has the same name as one of them.
+  Regenerate C++ and relink affected strategies.
+- `drawing_capacity`, accepted by `transpile()`, `transpile_full()`,
+  `transpile_with_request_inventory()` and `gate/glue.py::transpile_json()`,
+  bounds live lines, boxes and labels independently after
+  Pine's existing collection step. Creating or copying beyond the selected
+  bound stops with `pine_runtime_limit` and arguments `limit=live_drawings`,
+  `max=N`. Pine declaration counts keep their ordinary TradingView collection
+  behavior; linefills are outside the bound. Typed stops require the paired
+  engine catalog's `live_drawings` value. Omitting the option preserves drawing
+  emission and collection. The JavaScript worker template does not pass this
+  option. Capacities outside the native int64 domain are refused even for
+  scripts without drawings. Regenerate C++ and relink affected strategies.
+- Typed `array.from()` initializers now match their declared element type, including function-local `var` and `varip` arrays of timestamps.
+- Variables initialized from `backadjustment.*`, `settlement_as_close.*` and
+  `adjustment.*` constants now use integer storage in emitted C++.
+- `int(x)` of a floating value, and a stored `math.floor(x)`, `math.ceil(x)`
+  or `math.round(x)`, is a 64-bit integer whatever its magnitude, as in
+  TradingView: `int(1.7e12)`, `int(math.floor(1.7e12))` and
+  `v = math.floor(1.7e12)` are all 1700000000000. The generated C++ used to
+  read such a value outside the 32-bit range as the integer `na`
+  (-2147483648), which then flowed into arithmetic as that number. A value
+  that does not fit 64 bits, and a NaN, read `na` on every compiler and
+  architecture. A variable, function result, record field or int array that
+  holds the result of such an expression is `int64_t`, and a function
+  parameter that receives one follows. A 32-bit integer `na` (`int(na)`,
+  `bar_index`, a narrow input) that meets one of them in a selection arm, a
+  position of a tuple-valued selection, a store or a `request.security`
+  payload stays `na` instead of becoming the
+  number -2147483648. A history read (`int(x[1])`), a builtin float member
+  (`int(strategy.equity)`) and a float field of a record (`int(b.v)`) count as
+  floating values too. This changes generated C++ for scripts that use these
+  forms: regenerate and relink affected strategies.
+- Repeated explicit input titles now have separate override keys: the first
+  keeps the bare title, and later inputs use `<title>#<n>`, starting at 2 and
+  skipping authored titles and keys already assigned. The manifest, effective
+  settings receipt and input getters use the same keys. The checked input
+  setter now accepts the bare title for the first input instead of refusing
+  it as ambiguous; the legacy input setter now sets only the first input
+  instead of every input with that title. Repeated explicit titles no longer
+  trigger the shared-key warning; remaining collisions involving untitled
+  fallbacks still warn.
+- A chart TA constructor length that shadows a global input or constant now follows its lexical binding; a series length for `ta.percentile_nearest_rank` now uses the engine's `SeriesPercentileNearestRank` buffer at each call site, including repeated calls from a loop. A call inside a conditional appends only when it runs. `PF-E5092` remains the refusal for a series length of `ta.sma` (#295), and its message names the Pine function (`ta.sma`, not `ta::SMA`) and says that TradingView accepts the call. Every other `ta.*` function keeps `PF-E5009` and its wording, which makes no claim about TradingView: the functions where TradingView refuses a series length too (`ta.rma`, `ta.ema`, `ta.rsi`, `ta.atr`, `ta.dmi`, `ta.macd`, `ta.kc`, `ta.hma`, `ta.tsi`, `ta.rci` and the `atrPeriod` of `ta.supertrend`) and the ones with no recorded result.
+- Constant-expression input defaults can size TA constructors while retaining the input getter in runtime resets (#295).
+- A `request.security` payload may read a global that is an element of a tuple declaration of a pure user function (`[_, g] = pair(x)` with `pair(value) => [value, value + 7.0]`), directly or through a function that reads it: the declaration is evaluated on the requested bar, as in TradingView, and only the element read is lowered. The function must have a one-tuple-literal body over its parameters, the requested bar's fields and literals, and be called positionally with arguments that have no state. A function with a `ta.*` call, `var`, `varip`, a request or a method, a multi-statement body, and the history of an element (`g[1]`) keep their refusals.
+- `line(na)` and `box(na)` emit the same missing handles as typed drawing declarations initialized with `na` (#295).
+- Literal `na` in emitted strategy string parameters uses the empty-string sentinel, including `strategy.exit`'s `from_entry` (#295).
+- Array bindings destructured from a helper's tuple retain their collection type for built-in method calls (#295).
+- `if` and `switch` expressions reassigned to a history-bearing variable update its current Series slot (#295).
+- Pine identifiers `bar` and `HUGE` use the existing C++ name escape without changing authored input titles (#295).
+- Colliding direct scalar history locals in ordinary functions get declaration-owned Series storage and retain separate call-site histories, including computed initializers that read a same-named global and locals of different scalar families (#295).
+- Direct `size`, `first`, `last` and `get` reads of `line.all`, `box.all`, `label.all` and `linefill.all` use live arena order; aliases and mutations raise `PF-E5086`, and `polyline.all` requires engine support (`PF-E5085`) (#295).
+- C++ name escaping covers the macros defined by the audited math, limits, C++ wrapper and paired engine headers, retaining authored input keys (#295).
+- A keyword argument of a built-in call reaches its own parameter. `timeframe.in_seconds(timeframe = ...)` and `timeframe.change(timeframe = ...)` used the chart's timeframe instead of the named one, `strategy.closedtrades.*(trade_num = ...)` and `strategy.opentrades.*(trade_num = ...)` read trade 0 instead of the named trade, `str.format_time(time, timezone = ...)` read the timezone as the format, `timestamp(timezone = ..., year = ..., ...)` dropped the timezone and a skipped `hour` moved `minute` into its slot, `matrix.new<float>(rows = 2, columns = 3)` built a matrix with no rows and no columns, `time("60", timezone = ...)` and `time_close` read the timezone as the session, and `math.random(seed = 3)` read the seed as the minimum; none of them raised a diagnostic. A keyword none of these calls declares is now refused with the unknown-keyword diagnostic, as TradingView refuses it. Regenerate C++ and relink strategies.
+- Strategy order calls report unknown keyword arguments at the keyword
+  (#286;
+  [#327](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/327)).
+- Strategy orders with omitted `qty` use the default size; integer `switch` and
+  `if` results with an explicit `na` arm preserve NaN, and
+  `strategy.risk.allow_entry_in` retains input-dependent directions (#292).
+- `strategy.risk.max_drawdown()` and `strategy.risk.max_intraday_loss()` called with `type = strategy.percent_of_equity`, or with `strategy.percent_of_equity` held in a variable, apply the percentage limit as the positional form does. The keyword and variable forms were read as an amount of account currency, so a limit of 10 halted trading early (#325, #326, #327). Regenerate C++ and relink strategies.
+- `max_bars_back(series, DEPTH)` with a `const int` `DEPTH` keeps that many bars of history for the series, as the literal depth does. The named constant was ignored, so history reads beyond the default depth returned `na` (#326, #327). Regenerate C++ and relink strategies.
+- A `var` array with a non-empty initializer declared inside an `if` block is initialized when the declaration is first reached, as in TradingView. The generated code reset it to empty and did not apply the initializer, so `array.size` and element reads differed (#333, #327). Regenerate C++ and relink strategies.
+- Methods whose first parameter is never referenced in their body now report `PF-E5087` at that parameter, with a hint to use it or declare a function instead.
+- Consumed `if`/`switch` selections mixing value and void arms now report located `PF-E5088`; requested void selections keep `PF-E3102`.
+- A `request.security` payload that reads the history of an expression inside
+  a loop, or at several reads of one helper parameter, commits one history
+  slot per requested bar holding the last evaluation of that bar, as
+  TradingView does. Every read of the bar sees the history before this bar.
+  Regenerate C++ and relink strategies (#287;
+  [#327](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/327)).
+- `request.security` registers input-derived `lookahead` selections using the
+  selected input values, including overrides; choices that depend on bar data
+  still report `PF-E1085`. A literal empty timeframe (`""`) now uses the chart
+  timeframe instead of being refused; an `if`/`switch` timeframe arm known to
+  be empty still reports `PF-E3105`.
+  History reads of requested values now compile inside another request's TA
+  expression, including aliases and repeated reads. Uncalled request wrappers
+  no longer interfere with compiling unrelated direct requests (#294;
+  [#327](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/327)).
+- `input.enum` options named through immutable enum-member declarations now retain their choices and checked-settings support.
+- Array fields in records that stay within one bar preserve omitted and explicit `na` IDs, distinct from empty arrays.
+- Copying a record that stays within one bar shares its array fields while keeping scalar fields independent.
+- A block-local `string` declaration at top level may now shadow a script-level `float` binding with declared or literal types without sharing storage; every other cross-type shadow keeps its existing refusal.
+- A series variable declared or written inside a loop now opens one history
+  slot per bar at the first reach and updates it on later iterations, as in
+  TradingView. Previously, each iteration opened a separate slot, so `y[i]`
+  could read prior iterations instead of prior bars. Expression histories in
+  loops also keep one slot per bar, holding its last evaluation. Functions
+  read current globals produced by tuple declarations; ordinary `string`
+  declarations initialized with `na` reset on each execution; named
+  array-constructor arguments bind to `size` and `initial_value`.
+  Reassigned ordinary inputs restart from the selected input value at their
+  declaration on each bar; `var` and `varip` inputs retain their accumulated
+  state. Regenerate C++ and relink strategies
+  (#291; [#324](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/324),
+  [#327](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/327)).
+- Runtime history offsets below 0 or above 10000 stop at the read with an
+  error naming the Pine line and offset, before integer narrowing. Constant
+  offsets keep their existing behavior (#311;
+  [#327](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/327)).
+- `timestamp("...")` now accepts full English month names, including
+  `"01 February 2024 00:00"`. The existing 64-bit timestamp handling through
+  `input.time` and function or tuple results is preserved (#293;
+  [#327](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/327)).
+- `timestamp("...")` date strings with a `UTC` or `GMT` zone word now give
+  TradingView's value for four forms that differed. A negative zone with a
+  zero hour keeps its sign (`GMT-00:30`, `UTC-0:30`). Minutes of 60 or more
+  are dropped and the hours kept (`UTC+01:60`, `UTC+00:90`). A number without
+  a sign after the word is ignored (`UTC30`, `UTC5`). With a numeric offset
+  and a word in one string the last one decides (`+0000 UTC+2`,
+  `UTC+2 +0000`). `UTC5` and `UTC+2 +0000` are no longer refused.
+- `timestamp("...")` with a UTC or GMT zone word of 24 hours or more, for
+  example `UTC+24`, `GMT-24` or `UTC+25`, now translates instead of stopping
+  with an internal `ValueError`. As in TradingView, the zone word is plain
+  arithmetic on the date fields: the value is the fields read as UTC minus the
+  signed offset.
+- In `//@version=6` scripts and libraries, type field defaults containing calls
+  or user-declared variable references now report `PF-E2087` at the default
+  expression's first token. V5 sources keep their earlier handling.
+- `strategy.default_entry_qty(fill_price)` reads the engine host's query of the
+  default order size at a price (`default_entry_qty`); it used to lower to an
+  undeclared function, so a script that used it did not build. It needs an
+  engine whose strategy host provides the query. The calls TradingView refuses
+  are refused too, at the offending argument or call, also inside the arm of a
+  switch: no price, a second price, a price given both by position and by name,
+  an unknown argument name (`PF-E1088`), and a string, bool, color or
+  collection price (`PF-E2083` to `PF-E2086`, only for a type the syntax proves).
+- PF-W1505 now explains both EMA seeding modes and names the engine run option
+  `series_origin_ms`, passed through the run's `syminfo`. The default first-value
+  seed matches TradingView charts with history before the range; when the
+  reference starts at the range start, declaring its first bar's open time in
+  epoch milliseconds selects `na` for the first `length-1` bars followed by an
+  SMA seed. This also applies to `ta.macd` and `ta.tsi`; `ta.kc` and `ta.kcw`
+  already start that way in every run, because the generated code applies the
+  warm-up to their EMA basis. Declared origins
+  start `request.security` at the first whole higher-timeframe bucket at or
+  after that time, with plain expressions `na` until its first bar completes.
+  In a measured 336-exit reference starting at the range start, 37 exit comments
+  differ by default, including 5 finite values where TradingView is `na`; none
+  differ with the origin declared. Six corpus cases add, drop or shift 1 to 3
+  trades in the first days by default; all six are exact with the declared
+  origin. A wrong origin gives wrong values; do not set it for live runs, where
+  it has no defined meaning. `ta.rsi`, `ta.rma` and `ta.atr` already use SMA
+  seeds. Migration: none; undeclared runs are unchanged. The diagnostic stays
+  an unconditional note at each `ta.ema` call; this text change leaves generated
+  C++ unchanged.
+- Missing integer values remain `na` in float writes, numeric selections,
+  float arguments and arithmetic. Explicit float declarations keep fractional
+  values after integer initialization. Regenerate C++ and relink strategies.
+
+## 1.10.0 — 2026-11-03
+
+- Since 1.10.0, identifiers and import paths in Pine v6 scripts must be ASCII:
+  a non-ASCII character in a name is refused at that character (`no viable
+  alternative at character ...`); 1.9.1 encoded such names. Strings and
+  comments keep non-ASCII text, spelled as octal escapes in the generated C++
+  (#290).
+- An affine chart loop proved endless is stopped with the loop-time error when
+  its result reaches an effect. Omission is limited to an unused loop statement
+  with no calls, whose writes have no readers except self-updates, a break
+  condition or one further unused variable declaration. Other flagged loops
+  stop when their result is read in a shape not measured, where TradingView
+  may drop them. Endless loops in functions, methods and `request.security`
+  still never end here while TradingView stops them; data-dependent endless
+  loops still hang.
+- Pine v6 calls refuse a positional argument after a named argument with
+  `PF-E2074` at that positional expression. The check also covers strategy
+  declarations, unused functions and v6 library bodies before lowering.
+- A v6 counted loop whose start has positive int check evidence now refuses a
+  float-typed step during translation with `PF-E2079` at the step expression
+  and the hint "Use an int step or a float counter." An unknown start with
+  a positively float step still selects a float counter.
+- Counted loops can read their own counter in the end and step expressions,
+  including when it shadows an outer binding and inside a `request.security`
+  helper. The counter now wins over an outer same-named variable. The step is
+  read once at counter 0. TradingView measurements establish that direction
+  is fixed from the start and the first end read at counter 0, then an end
+  that reads this counter is read again at the start before the first
+  continuation test. The v6 end also refreshes between iterations. A non-positive
+  v6 step stops the run instead of being converted into a positive step.
+  This changes generated C++ for explicit-step loops; regenerate and
+  relink affected strategies.
+- A v6 counted loop uses a float counter when its start has positive float
+  evidence, or when its start is unknown and its step has positive float
+  evidence, including inside a `request.security` helper. A start whose value
+  has positive int evidence keeps an int counter. Without float evidence, the
+  existing int route is unchanged; v5 library loops keep their existing
+  int-counter route.
+  Counter-family inference follows declaration sources in a dedicated query,
+  independently of shared expression and storage inference.
+  A division in a loop start keeps its fraction unless it is a constant
+  division with an exact integer result, which keeps the int route. The float-step
+  refusal follows TradingView's check type (a division of two ints is int).
+- Float-counter loops accumulate the counter by repeated double addition.
+  TradingView's measured loop-end rule admits a counter whose excess beyond
+  the end, computed as one double subtraction in the loop's direction, is
+  strictly below `1e-10`. The named value `kTvFloatStepEnd` is emitted only
+  for float-counter loops. Measured on TradingView at the 0.3 scale (counted
+  up to a 9.999e-11 shortfall, not counted from 1.0e-10) and at counter
+  magnitudes of about 1, 1e3, 1e6 and 1e9; no magnitude-independent constant
+  is claimed; not a constant TradingView publishes.
+  `0.0 to 0.3 by 0.1` counts four iterations;
+  `0.0 to 2999.9999999999 by 1000.0` counts three.
+  A positive infinite step exits after one iteration with a finite end
+  and needs no non-finite-step guard.
+- Known loop gaps: a float counter passed to
+  an untyped helper truncates here, while TradingView passes the fractional
+  value (accumulating `twice(x)` from 0.0 to 1.0 by 0.25 gives 2 here and 5
+  on TradingView). `array.from(x)` can also truncate a float counter through
+  inferred `array<int>` storage. An unknown start from an untyped parameter
+  with a positively float step now selects a float counter, independently
+  of shared parameter inference. For `f(x)` containing
+  `for v = x to 1.0 by 0.25`, TradingView refuses `f(0)` with CE10106 and
+  accepts `f(0.0)`. PineForge accepts and runs both with a float counter
+  because this inference cannot distinguish their call-argument types;
+  refusing the unknown start would also refuse the valid float-argument call.
+  Block-local/enclosing-counter bindings and stops inside `request.security`
+  have no TradingView tape.
+- A Pine v6 function or method reading a later local without an earlier
+  visible binding is refused during analysis at the read (`PF-E2075`),
+  using the same declaration-order rule as later globals (`PF-E2053`).
+  Reading a loop counter or `for ... in` binder after its loop without
+  another visible binding is now refused at translate time (`PF-E2054`);
+  these reads were previously accepted.
+  TradingView accepts a namespace call after an expired block local with the
+  same name; PineForge's analysis no longer refuses it, but code generation
+  still rejects some such calls (a known gap).
+
+## 1.9.1 — 2026-10-31
+
+- Translation checks the generated C++ against a fixed allowlist and refuses a
+  script whose output contains a construct outside it, with a fixed reason and
+  no script text in the message (diagnostic codes `PF-E5053` through
+  `PF-E5079`). The allowlist now also refuses namespace, mount and
+  thread-creation names (`unshare`, `setns`, `clone`, `clone3`, `mount`,
+  `umount`, `umount2`, `pivot_root`, `chroot`, `prctl`, `seccomp`,
+  `pthread_create`, `thrd_create`, `__clone`, `thread`, `jthread`, `async`),
+  and an authored identifier spelled like one of these is renamed with the
+  usual escape prefix. A script that uses none of these names and no
+  non-ASCII text translates to the same C++ as before, except for the timestamp
+  change below.
+- Every generated timestamp and time-field lambda that takes a timezone asks
+  the engine whether the zone is accepted before it sets the process timezone;
+  a rejected zone is read as UTC instead of being set. The generated C++ of
+  every script that uses such a lambda changes by that one term, and the built
+  strategy calls an engine library function (declared in the engine since 1.8.0),
+  so it must be linked against the paired engine library.
+- Identifiers, strings and comments in generated C++ are spelled in ASCII:
+  non-ASCII identifier characters become encoded tokens and string bytes become
+  octal escapes, with the same bytes at run time. A script with non-ASCII text
+  generates different C++ text.
+- The fallback renderer for a runtime technical-analysis length expression no
+  longer rewrites text inside a string literal. It substituted identifier-shaped
+  words everywhere in the expression, so a literal that spelled an input
+  variable's name or a known string constant's name received that value's
+  rendering and could close the literal early; it now substitutes identifier
+  tokens only. The fallback is not reached by any script accepted so far, so no
+  translated output changes.
+- A string literal inside the length argument of a technical-analysis call is
+  no longer rewritten when the call sits in a user function. The function's
+  parameter substitution and local-variable expansion replaced identifier-shaped
+  words everywhere in the argument text, so `ta.sma(close, mode == "fast" ? fast : 10)`
+  inside `smooth(int fast)` called as `smooth(5)` compared `mode` with `"5"`
+  instead of `"fast"` and chose the wrong length. Both now substitute outside
+  string literals only, and so do the three earlier passes of the fallback
+  renderer (`timeframe.` members, `math.` members and the words `and`, `or`,
+  `not`), which changed the text of a literal such as `"buy and hold"`
+  (the fallback renderer). A script
+  without a string literal in such an argument generates the same C++ as before.
+- A script that loops over every closed trade on every bar to sum profits
+  under entry-id or profit conditions now generates a resumable fold: settled
+  closed trades are folded once into prefix sums and only the unsettled tail is
+  folded again each bar, in the plain loop's order, so every accumulated value
+  is identical bit for bit. The per-bar work grows with the trades closed at
+  the newest exit time and the trades closed since the previous bar, not with
+  the number of closed trades. A script that does not match the loop shape
+  generates the same C++ as before.
+
+## 1.9.0 — 2026-10-30
+
+- Generated closed-trade text comparisons against a NUL-free string literal
+  call the engine's in-place closed-trade comparison members, introduced in
+  the engine release after `v1.8.0`. Generated C++ using these members builds
+  only against that paired engine release. Every other shape keeps its owning
+  string emission.
+
+## 1.8.0 — 2026-10-29
+
+Planned as 1.8.0, a minor release of the exact engine/codegen pair, paired with
+engine `v1.8.0`. This entry records what changed in this repository since
+1.7.0 and nothing else: the behaviour changes, the CHANGELOG-only change and
+the fixes that ship in the same release. The behaviour changes alter the
+published input manifest, the emitted C++ for scripts that read
+`strategy.account_currency`, have a persistent declaration whose initializer
+depends on earlier statements, have a helper-local `var color` or a
+`request.security` rollback hook, use a pivot-levels helper or an array or
+matrix history read, bind `fclose`, have a calendar timestamp lambda whose body
+identifiers collide with requested-context bindings, or use
+`calc_on_order_fills` with growing primitive arrays, maps or matrices, and the
+accepted input (line endings, one-line field assignments, an unevaluated
+`request.currency_rate`).
+
+### Compatibility and migration
+
+- Pairs with engine `v1.8.0` exactly. Regenerate strategy C++ with this release
+  and relink every strategy library against the engine `v1.8.0` headers and
+  `libpineforge.a`, even when the C ABI number is unchanged (README
+  [Engine pairing](README.md#engine-pairing)).
+- **Hosts must recognize the new input type `color`.** The input manifest
+  (`transpile_full()` and the Pyodide/glue manifest) now reports every
+  `input.color` entry as `"type": "color"` with an unsigned packed
+  `0xAARRGGBB` integer `default` (`color.red` is `4294063685`, `0xFFF23645`;
+  transparency is included), where 1.7.0 and earlier reported `"type": "string"`
+  with a Pine-spelling default such as `"color.red"`. A host with a closed list
+  of manifest types needs a `color` arm. Treat the default as a number in
+  `0..4294967295`: do not parse it as a signed 32-bit integer, and send its
+  decimal text to the native setter (`get_input_int64`). A default that cannot
+  be folded to a constant keeps its previous (null) metadata. `supported`, the
+  emitted C++, the native setters and receipts, and the C ABI are unchanged.
+  `pineforge-hpo` accepts color inputs from its 1.8.0 release (a packed integer
+  in `0..4294967295`, booleans refused).
+- Every generated strategy library gains the two id-sites receipt exports (see
+  the entry below); trading code is unchanged. Apart from that, the emitted C++
+  is intended to change only for the scripts the entries below name: those that
+  read `strategy.account_currency`, whose persistent declarations depend on
+  earlier statements, with a helper-local `var color`, with a helper that reads
+  the history of a derived argument, with a pivot-levels helper or an array or
+  matrix history read, that bind `fclose`, with a calendar timestamp lambda
+  whose body identifiers collide with requested-context bindings, or with a
+  `request.security` (for the late-restore change alone, only the
+  generated `restore_script_state()` changes, in 72 of the 555 corpus and
+  fixture scripts; the other entries change the scripts they name). This is
+  the design intent of the pull requests and their tests, not a byte
+  comparison of generated C++ against 1.7.0. Nine diagnostic codes are added
+  (`PF-E3093`, the refusal for a helper-local `var` of an unsupported type, and
+  `PF-E3094` through `PF-E3101`, the refusals of a derived helper-argument
+  history) and
+  the user-facing text of `PF-E1088` and `PF-W1088` is reworded; the catalog
+  schema is not changed.
+- Engine behavior changes are described in the paired engine's own release
+  notes; this entry does not summarize them.
+
+### Changes since 1.7.0
+
+- Preserve the calendar timestamp lambda's fixed body when a request
+  expression also reads a mutable global, helper local, loop counter or tuple
+  element whose name matches a body identifier, including history reads.
+  Calendar argument expressions still read their requested-context bindings.
+- Avoid libc name collisions in generated C++: pivot-level helpers use
+  `open_price`, array and matrix history helpers use `open_slot`, and authored
+  `fclose` names are escaped. Scripts using either helper change only that
+  renamed identifier; scripts binding `fclose` change its escaped spelling.
+- Avoid copying growing primitive arrays at each order-fill checkpoint when
+  their writes can be tracked completely. Rollback records individual edits;
+  bulk operations retain full preimages, and other arrays keep their existing
+  snapshots. The generated strategy class of a script that uses this is not
+  copyable or movable.
+- Avoid checkpoint copies for isolated primitive maps and matrices with fully
+  tracked writes. Sparse writes use individual undo records; bulk mutations
+  save at most one full preimage per root between checkpoint or restore
+  boundaries. Dense writes switch to that preimage after exhausting the
+  element-count budget, preserving key order, matrix shape and handle identity.
+- Reuse unchanged primitive-array history snapshots when every write can be
+  tracked, while preserving detached historical values and order-fill rollback.
+  The generated strategy class of a script that uses this is not copyable or
+  movable.
+- Fix a silent wrong value under `calc_on_order_fills`: a fill recalculation
+  that ran after a deferred `request.security` evaluation (for example a late
+  margin-call liquidation) restored the strategy checkpoint taken before that
+  evaluation and rolled the requested context's own state back (helper-local
+  `var` series, requested TA objects, OHLC and expression histories, mutable
+  copies and bar-index clocks), while the engine's requested aggregators had
+  already advanced. The generated `restore_script_state()` now leaves that
+  requested progression alone and still restores the chart's state and the
+  merged request results; payloads that keep user calls on the chart's bar
+  (the chart-fallback warning) keep their old rollback, and so do the shared
+  helper-local `var` series of a script that has such a payload, so the
+  late-restore loss is fixed for every script without that warning and not
+  for the helper-local state of a script that has it. The emitted C++ changes
+  only in that one function; no engine change or ABI change is involved.
+- Initialize a persistent (`var`) UDT, array, map or matrix once at its
+  declaration, in statement order, when its initializer reads a value computed
+  earlier in the statement walk: an earlier declaration, reassignment, field
+  write, collection method or global read by a user helper
+  ([#226](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/226)).
+  The first-bar preamble previously read the zero default. Emitted C++ changes
+  only for scripts with such a dependency; independent constructors and
+  callable-local declarations keep their routes. A `varip` declaration with the
+  same dependency takes the same route, with its storage and once flag left out
+  of the `calc_on_order_fills` rollback checkpoint
+  ([#258](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/258)).
+- Raise currency-conversion errors only when `request.currency_rate` is
+  evaluated, not when the call merely appears in a branch that never runs
+  ([#228](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/228)).
+  No currency-rate data feed is added: an evaluated call stops the run with a
+  no-data error. Only the diagnostic text of scripts that previously failed to
+  translate changes, and the wording of one warning; a call that names its second argument `to = ...` still
+  does not parse, as before.
+- Support explicit and inferred helper-local `var color` state in
+  `request.security`, preserving persistence, transparency and `na`
+  ([#229](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/229)).
+  The epoch-width integer and the collection, object and drawing refusals are
+  unchanged; the refusal for any other unsupported helper-local `var` type has
+  the new code `PF-E3093`.
+- Sample the history of a derived helper argument on the requested context's
+  own bars in `request.security`: a helper such as `f(x) => x[1]` called as
+  `f(close - open)` now reads the previous value of the argument on the
+  requested bars, not the chart's bars
+  ([#229](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/229)).
+  The argument is sampled through one ring per call site, which the
+  late-restore rule above leaves alone with the rest of the requested state.
+  Shapes that cannot be sampled are refused with located errors, `PF-E3094`
+  through `PF-E3101`: a derived history offset that is not a non-negative
+  constant integer, a ring capacity that is not representable, a call that is
+  not unconditional, a helper that depends on other helpers' state, history
+  composed with helper-result history, a mutable global that cannot be
+  replayed, and a parameter whose type or width has no lossless history.
+  Direct OHLC and time bindings, builtin forms and method envelopes keep their
+  existing lowering.
+- Accept a UDT field assignment (`:=`, `+=`, ...) as the body of a one-line
+  function or method, `set(State s) => s.value := 1`, translating like the same
+  body on its own indented line
+  ([#230](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/230)).
+  A plain-name or subscript target in a one-line body keeps its parser error.
+- Fix `input.color` metadata so its default round-trips through the native
+  input setter ([#231](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/231),
+  [#251](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/251)).
+  Python `transpile_full()` and the Pyodide/glue manifest now report
+  `type: "color"` and an unsigned packed `0xAARRGGBB` integer default for named
+  Pine v6 colors, hex literals and literal `color.new` / `color.rgb`
+  expressions, including transparency. Unfoldable defaults retain their previous
+  metadata; accepted expressions are unchanged. See the migration note above.
+- Fix `strategy.account_currency` to return the declared constant currency,
+  falling back to the symbol currency when omitted or `currency.NONE`, and
+  support currency-constant comparisons and string concatenation
+  ([#227](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/227),
+  [#250](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/250)).
+  No currency conversion is added; only the value the script reads changes, so a
+  script that branches on `strategy.account_currency` can now take a different
+  branch than under 1.7.0.
+- Accept CRLF and lone CR code line endings like LF across the Python and JSON
+  translation entry points, preserving generated C++, diagnostics and literal
+  string contents
+  ([#230](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/230),
+  [#252](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/252)).
+  This is the line-ending part of #230; a lone `\r` inside a string literal
+  stays data. Output for LF sources is unchanged.
+- Report how many order sites create a computed id in one execution of the
+  script (not per bar: `calc_on_order_fills` runs the script again after each
+  fill). Every generated
+  strategy library also defines `strategy_id_sites_api_version()`, which returns
+  1, and `strategy_id_sites_receipt(s, json, capacity, required, error,
+  error_capacity)`, beside the order-shapes receipt and with the same buffer
+  protocol. Its canonical JSON, `{"strategy":{"ids":{"freshPerBar":K}},"version":1}`,
+  counts the lowered `strategy.entry`, `strategy.order` and `strategy.exit` sites
+  whose `id` is not a literal, once per static call of the function that holds
+  them and once per iteration of a `for` loop with known bounds; a loop without a
+  static bound or a recursion around a computed id gives
+  `{"strategy":{"ids":{"freshPerBarStatus":"unbounded"}},"version":1}`. The
+  emitted C++ of every strategy gains the two exports; trading code is unchanged.
+- Backfill release notes for earlier codegen releases, including the Security
+  entry for GHSA-5www-2x9c-mgr6
+  ([#248](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/248)).
+
+## 1.7.0 — 2026-10-25
+
+A minor release of the exact engine/codegen pair, paired with engine `v1.7.0`
+and dated 2026-10-25. This entry records what changed in this repository since
+1.6.3, and nothing else: three pull requests merged after `v1.6.3`, one of which
+changes the emitted C++ and the other two only the repository's own CI.
+
+### Compatibility and migration
+
+- Pairs with engine `v1.7.0` exactly. Regenerate strategy C++ with this release
+  and relink every strategy library against the engine `v1.7.0` headers and
+  `libpineforge.a`; this applies even when the C ABI number is unchanged
+  (README [Engine pairing](README.md#engine-pairing)). Replacing the archive
+  alone does not update a statically linked strategy library.
+- The emitted C++ changes, as described below: every generated library gains a
+  new exported function, the generated constructor gains a guarded statement
+  for scripts that do not read closed-trade rows, and the set of reserved names
+  grows. The Python API, the diagnostic codes and severities, and the catalog
+  schema are not changed; the order-shapes receipt's `host_reads` list gains
+  `set_trade_history_streamable` for scripts that do not read closed-trade rows.
+- Engine behavior changes are described in the paired engine's own release
+  notes; this entry does not summarize them.
+
+### Changes since 1.6.3
+
+- Declare whether the emitted code reads closed-trade rows, and let scripts that
+  do not read them opt into streamed trade history
+  ([#213](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/213)).
+  Generated libraries now export `int strategy_reads_trade_history(void)`: `1`
+  when the emitted code reads a `strategy.closedtrades.*` accessor, `0` when it
+  does not. The closed-trade count (`strategy.closedtrades` alone) and the
+  open-trade accessors (`strategy.opentrades.*`) do not count as reads. For a
+  script that does not read closed-trade rows, the generated constructor calls
+  `this->set_trade_history_streamable(true)`, guarded by
+  `#if defined(PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1)` so that it compiles
+  against engine headers that lack the setter; a script that reads closed-trade
+  rows emits no such call, and the order-shapes receipt's `host_reads` names the
+  setter for non-readers only. The constructor's host calls are now qualified
+  (`this->configure_pine_strategy(cfg)`). A library generated by an earlier
+  release has no such export, and its absence does not establish that the
+  script is a non-reader. What the engine does with the streaming setting is
+  described in the engine `v1.7.0` release notes.
+- Reserve more names in generated C++ and escape them as `pf_safe_<name>` when a
+  Pine identifier uses one (same pull request, documented in the new
+  "Identifiers in generated C++" section of
+  [docs/PUBLIC_CONTRACT.md](docs/PUBLIC_CONTRACT.md)): the engine namespaces and
+  types that `using namespace pineforge;` brings into scope (`report`,
+  `report_sink`, `report_sequence`, `source`, `native_calendar`, `pine_color`,
+  `RunFailureCode`, `RunFailureInfo`, `QtyType`, `CommissionType`, `XLoc`,
+  `YLoc`, `normalize_timezone_for_posix`), the generated C exports
+  (`strategy_create`, `strategy_create_checked`, `run_backtest`,
+  `run_backtest_full`, `run_backtest_full_checked`, `strategy_free`,
+  `report_free`, `strategy_set_input`, `strategy_set_input_checked`,
+  `strategy_set_override`, `strategy_set_override_checked`,
+  `strategy_set_magnifier_volume_weighted` and the new
+  `strategy_reads_trade_history`), the feature macros
+  `PINEFORGE_HAS_TRADE_HISTORY_POLICY_V1` and
+  `PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1`, and the host member
+  `set_trade_history_streamable`. A Pine `type report`, for example, now becomes
+  `struct pf_safe_report`; before, such a script could fail to compile against the
+  1.7.0 engine headers with an ambiguous reference. User-defined type handles
+  and `request.security` evaluators use the escaped spelling too. An identifier
+  that does not collide keeps its spelling. The existing `CPP_RESERVED` export lists the new
+  names; no new reserved-name API is introduced.
+- Repository and CI only, no effect on emitted C++ or on the Python and JSON
+  contract: the `promote-baseline` workflow refuses untrusted heads and actors
+  (SEC846,
+  [#242](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/242)),
+  and `test.yml` adopts the organization's CI canon
+  ([#243](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/243)).
+
+## 1.6.3 — 2026-10-23
+
+A patch release of the exact engine/codegen pair, paired with engine `v1.6.3`
+and dated 2026-10-23. This entry records what changed in this repository since
+1.6.2 and nothing else: one security fix to the emitted C++, merged from a
+private fork (commit `041889818e2206fdf7261574128064fb0b4142ad`), and four pull
+requests that change only the repository's own CI, publishing and documentation.
+
+### Security
+
+- Published advisory
+  [GHSA-5www-2x9c-mgr6](https://github.com/pineforge-4pass/pineforge-codegen-oss/security/advisories/GHSA-5www-2x9c-mgr6),
+  "Codegen can emit C++ calls and type names taken from the input script"
+  (severity high, CWE-94). Fixed in 1.6.3 of both packages. The affected
+  versions are `pineforge-codegen` from 0.6.4 up to but not including 1.6.3 and
+  `@pineforge/codegen-pyodide` from 0.7.0 up to but not including 1.6.3, which
+  ships the same Python sources. Images of
+  `ghcr.io/pineforge-4pass/pineforge-release` before 1.6.3 contain an affected
+  codegen; the 1.6.3 image contains the fixed one. Upgrade to 1.6.3 or later; the
+  advisory states the mitigation and the upgrade steps and, like this entry,
+  contains no reproduction recipe.
+
+### Compatibility and migration
+
+- Scripts that reached the two affected paths are now refused instead of
+  transpiled. A call or member that the codegen has no lowering for ends with
+  `<name>(...) is not implemented in PineForge runtime.` where it used to be
+  written into the emitted C++; a token that is not a type, in a type position
+  or inside `<...>`, ends with a located parse error; and `array.new` or
+  `array.from` with an undeclared element type is refused with the same
+  "not implemented" message. A script that compiled under 1.6.2 can therefore
+  fail with a compile or parse error under 1.6.3, and this is the intended
+  effect of the fix. For scripts that stay accepted the emitted C++ is unchanged
+  except that the default of an enum-typed element is `na<double>()` (a type
+  name that is not a declared user type falls back to its slot's default) and
+  `format`, `currency` and `order` values are typed `std::string`. A pair change
+  requires regenerated C++ and relinked strategy libraries against the paired
+  engine release's headers and `libpineforge.a` (README
+  [Engine pairing](README.md#engine-pairing)); regenerate any C++ that an
+  affected release produced from a script you do not trust.
+
+### Changes since 1.6.2
+
+- Run every codegen job on GitHub-hosted runners
+  ([#237](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/237)).
+- Publish to npm only by operator dispatch, in the main-only `npm-publish`
+  environment
+  ([#238](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/238)),
+  and state the npm publishing bound as it now exists: both npm jobs run in that
+  environment
+  ([#240](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/240)).
+- Stop naming a retired private campaign repository in five lines of the
+  documentation
+  ([#239](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/239)).
+
+## 1.6.2 — 2026-10-21
+
+A patch release of the exact engine/codegen pair, paired with engine `v1.6.2`
+and dated 2026-10-21; the prerelease `1.6.2-rc.1` (2026-10-19) pairs with engine
+`v1.6.2-rc.1`. This entry records what changed in this repository since 1.6.1
+and nothing else: a checker for generated C++ and a reserved-name change in the
+emitter, a change of the licensor's written entity, and CI changes.
+
+### Compatibility and migration
+
+- New command `pf-cpp-allowlist` (`pineforge_codegen.cpp_allowlist:main`,
+  installed with the package), a checker for a generated C++ translation unit
+  that flags dangerous primitives
+  ([#210](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/210)).
+  It is a denylist with known false positives, a mitigation and not
+  proof that a unit is safe (the wording of the 1.6.3 security advisory).
+- A script identifier equal to a symbol that the checker refuses when it appears
+  bare (`system`, `free`, `socket`, `open` and the rest of the list in
+  `pineforge_codegen/codegen/helpers.py`, `LIBC_RESERVED_NAMES`) is now emitted
+  as `pf_safe_<name>` instead of the bare libc name, so the emitted C++ for
+  scripts that declare such a name changes.
+- A pair change requires regenerated C++ and relinked strategy libraries against
+  the paired engine release's headers and `libpineforge.a` (README
+  [Engine pairing](README.md#engine-pairing)).
+
+### Changes since 1.6.1
+
+- The licensor entity is written exactly as `PINEFORGE LLC` in `LICENSE`,
+  `LEGAL.md` and `CONTRIBUTING.md`
+  ([#234](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/234)).
+- CI: Linux x64 jobs on the pf-ci-spot pool
+  ([#212](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/212),
+  tracked at fragment b240f6d7 in
+  [#215](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/215)),
+  credentialed release and deploy jobs kept on hosted runners
+  ([#214](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/214)), a
+  guarded job and a token-free OIDC job to claim the PyPI `tunaxis-codegen` and
+  npm `@tunaxis/codegen-pyodide` names with a 0.0.1 placeholder
+  ([#216](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/216),
+  [#217](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/217)), the
+  App-token owner following the repository owner
+  ([#221](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/221)),
+  the open Dependabot bumps folded and pinned by SHA with the exact release
+  ([#223](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/223)),
+  superseded pull-request runs of the gate and test workflows cancelled
+  ([#225](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/225)),
+  `timeout-minutes` dropped from `gate.yml` and `test.yml`
+  ([#233](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/233)),
+  and the pull-request suite skipped on draft pull requests
+  ([#236](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/236)).
+
+## 1.6.1 — 2026-10-18
+
+A patch release of the exact engine/codegen pair, paired with engine `v1.6.1`
+and dated 2026-10-18; the prerelease `1.6.1-rc.1` pairs with engine
+`v1.6.1-rc.1`. This entry records what changed in this repository since 1.6.0,
+and nothing else: after
+[#209](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/209) added
+the 1.6.1 changelog entry for `v1.6.1-rc.1`, only the final release-note and
+pairing documentation updates landed before `1.6.1`.
+
+### Compatibility and migration
+
+- No Python, JSON, diagnostic or C ABI contract changes.
+- Strategies that previously failed native C++ compilation when calling a
+  calendar built-in (`hour`, `minute`, `second`, `dayofmonth`, `dayofweek`,
+  `month`, `year`, `weekofyear`) with `timezone=` and no positional `time`
+  argument, or when initializing a `var` array with `array.from(...)` over
+  unary-signed or mixed numeric constants, now emit matching C++ types and
+  compile cleanly.
+- A pair change requires regenerated C++ and relinked strategy libraries against
+  the paired engine release's headers and `libpineforge.a` (README
+  [Engine pairing](README.md#engine-pairing)).
+
+### Changes since 1.6.0
+
+- Bind the omitted `time` argument of calendar built-ins (`hour`, `minute`,
+  `second`, `dayofmonth`, `dayofweek`, `month`, `year`, `weekofyear`) to the
+  active bar's timestamp (`current_bar_.timestamp` on the chart, `bar.timestamp`
+  inside `request.security`) when called with a `timezone=` keyword argument
+  only
+  ([#205](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/205)).
+- Infer a single consistent element type across every `array.from(...)` call
+  (`var` array declarations, plain declarations and inline arguments alike) in
+  `pineforge_codegen/codegen/types.py` and `pineforge_codegen/analyzer/types.py`,
+  preserving `int` for integer constants (including unary-signed constants and
+  function-local constants) and promoting to `double` when any element is
+  `float`. For previously compiling scripts, the observable emitted-C++ change
+  is that an `array.from` whose arguments are all integer, including
+  unary-signed ones like `array.from(-1, 1)`, now emits `std::vector<int>`
+  instead of `std::vector<double>`; with `na` mixed in (`array.from(-1, na)`) it
+  emits `int` with the `int` `na` sentinel, as `array.from(1, na)` already did.
+  Values are unchanged for arithmetic, since `/`, `%`, `math.max` and the array
+  reductions already work in `double`
+  ([#205](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/205)).
+- Group weekly Dependabot pull requests into one pull request per ecosystem
+  (`npm` and `pip`) in `.github/dependabot.yml`
+  ([#206](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/206)).
+
+## 1.6.0 — 2026-10-17
+
+A minor release of the exact engine/codegen pair, paired with engine `v1.6.0`
+and dated 2026-10-17; the prerelease `1.6.0-rc.1` pairs with engine
+`v1.6.0-rc.1`. This entry records what changed in this repository since 1.5.0,
+and nothing else: after
+[#203](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/203) added
+the 1.6.0 changelog entry for `v1.6.0-rc.1`, only the final release-note and
+pairing documentation updates landed before `1.6.0`.
+
+### Compatibility and migration
+
+- The analyzer and the code generator do not change behavior: the only edits
+  under `pineforge_codegen/` since 1.5.0 are comments and docstrings in five
+  files (#202), so the C++ the transpiler emits for a script and the Python
+  and JSON contract are unchanged. No diagnostic code, severity or catalog
+  schema changes.
+- The [release note policy](#release-note-policy) still applies: "A pair
+  change requires regenerated C++ and relinked strategy libraries, even
+  when the C ABI number is unchanged." Regenerate and relink against the
+  new engine's headers and static library.
+- Engine behavior changes, including failure codes and the report contract,
+  are described in the paired engine's own release notes; this entry does
+  not summarize them.
+
+### Changes since 1.5.0
+
+- Remove the 11 gate-corpus pines that copy probes leaving the engine corpus
+  ([#200](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/200)).
+- Remove the subprocess time limits of CI tests and checks
+  ([#201](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/201)).
+- Move the recorded US-listed, futures, forex and metal tapes of the tests to
+  the private fixtures, and reword the comments and docstrings that cited them
+  ([#202](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/202)).
+
+## 1.5.0 — 2026-10-12
+
+This release adds `transpile_with_request_inventory()`, which returns the five
+keys of `transpile_full()` plus a request-feed inventory bound to the generated
+C++. The release pairs with engine `v1.5.0`, adds diagnostic notes and user
+messages, and documents which run owns a report.
+
+### Compatibility and migration
+
+- **`transpile_with_request_inventory()` runs the pipeline once.** Its new
+  `request_feed_inventory` field lists every bar request the compiled strategy
+  can make, including requests for the chart symbol. The `requests` field
+  still lists only requests for other symbols
+  ([#195](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/195)).
+- **`note` is a third diagnostic severity, and it is nonfatal.** A diagnostic
+  is now an `error`, a `warning` or a `note`: `Level.NOTE` in Python and `"note"`
+  as the `severity` of a catalog entry and of a JSON diagnostic. A note is
+  nonfatal like a warning. `transpile_full()["diagnostics"]` and the success
+  envelope's `diagnostics` list warnings and notes, a script with only notes
+  still returns `ok: true` and its C++, and a `CompileError` can carry notes
+  beside its errors. `transpile()` still returns no nonfatal diagnostics.
+  `CompileError.format()` prints `note[...]` where it printed `warning[...]` for
+  the codes below. Code written for two severities must handle `note`: read an
+  unknown severity as a warning, never as an error. A note does not mean that
+  results are unaffected; PF-W1505 describes a warmup approximation.
+- **Exactly eleven codes change from warning to note:** PF-W1505, PF-W1508,
+  PF-W1509, PF-W1525, PF-W1526, PF-W1527, PF-W1528, PF-W1529, PF-W1530,
+  PF-W1531 and PF-W1532. They describe calls PineForge skips as visual only
+  (`plot(...)`, `table.new(...)`), earnings, dividends, splits, financial,
+  footprint and other-symbol requests whose value reaches only display and alert
+  sinks and is lowered to `na`, and the `ta.ema` warmup approximation. Every
+  other code keeps its severity. PF-W1502 (`color(...)` cast), PF-W1506
+  (`color.from_gradient`), PF-W1507 (drawing setters that drop color, style or
+  size), PF-W1078 (visual or style constants) and PF-W1552 (a
+  `request.security_lower_tf` whose value reaches only display and alert sinks)
+  also speak of visual-only or display-only handling and remain warnings: a
+  message's wording does not classify it. A consumer that tallied these eleven
+  codes as warnings, to gate a run, count warnings or color a banner, now
+  receives notes. PF-W1509 still classifies as PF-W1508 where the two templates
+  tie, so no new emitted code appears.
+- **`user_message` is a raw ICU template over `args`.** Every catalog entry,
+  every `Diagnostic` (`Diagnostic.user_message`) and every JSON diagnostic gains
+  `user_message`: a short English ICU template that uses only that diagnostic's
+  existing `args` names and may be constant (`{name}() does nothing in a backtest.`
+  with `args.name = "plot"`). It is not pre-rendered English. Render it with
+  `args` as plain text, never as template syntax or markup, or translate by
+  `code`; do not display the unrendered template. It does not replace `message`
+  and `hint`. The templates of the eleven migrated codes are fixed string for
+  string by a delta fixture. Every template is checked for form (short,
+  parseable, over that code's own `args` names). Each of the 97 warning twins
+  of an error (`PF-W1nnn` for `PF-E1nnn`) has a sentence of its own that says
+  PineForge warns, and the 91 that warn only inside a `switch` arm also say it
+  keeps the arm's lowering. No warning or note template says that PineForge
+  refuses or rejects something, though one may say what TradingView refuses or
+  rejects. Beyond these checks a template's exact wording is not pinned.
+- **Legacy fields are stable.** `code`, `args`, `message`, `hint`, `line`,
+  `col`, `endCol`, `ok`, `error` and the envelope keys keep their meaning and
+  values: no key is renamed or removed, and no code is renumbered or reused (the
+  notes keep their `PF-W` codes, and the prefix is not the severity).
+  `render_diagnostic()` still returns the unchanged English `message` and
+  `hint`. The catalog schema id stays `pineforge-diagnostics-catalog/v1`, so a
+  reader that checks `severity` against two values or rejects unknown entry
+  fields must accept `note` and `user_message`. The receiver examples in
+  `tests/fixtures/diagnostic_notes/receiver.json` specify the compatibility
+  rule; they are not evidence of any application's behavior.
+- **The warmup sidecar is later work.** No compile-time or runtime sidecar
+  exists in this entry. PF-W1505 stays the static `ta.ema` note it was, with
+  only its severity changed: the support checker emits it at each `ta.ema` call
+  it visits, with no per-call condition or suppression and no call-site
+  identifier. The startup inventory and extraction that would bind a versioned
+  sidecar to a diagnostic by `call_site_id` and source range, so that a consumer
+  can show a startup sentence only for a known finite shortfall, are not part of
+  this entry, and no diagnostic carries a call-site identifier or a startup
+  length.
+
+### Documentation
+
+The engine side of the report-ownership text below is a report fix, in
+preparation, that engine `v1.4.0` does not carry.
+
+- The [public contract](docs/PUBLIC_CONTRACT.md#a-report-belongs-to-the-call-that-returned-it)
+  states that a report belongs to the call that returned it. A call the engine
+  refuses without beginning gets the empty report, never an earlier run's rows;
+  a run that began and then failed keeps its partial rows; the explicit stream
+  snapshot keeps the owner's rows; recorded outputs keep their own record of
+  the last run that began.
+- Read the error text, the error code **and** the run status after every run.
+  A refusal the engine makes before it admits the begin leaves the status at its
+  earlier value (0 after a completed run), so the status alone misses it. The
+  README's "Compile & run against the engine" section says the same.
+- Pairing is unchanged in kind: regenerate the strategy C++ and relink against
+  the engine release's headers and `libpineforge.a` on a pair change (README
+  [Engine pairing](README.md#engine-pairing)).
+
+## 1.4.0 — 2026-10-08
+
+A minor release of the exact engine/codegen pair. Its behavior was validated
+before tagging on codegen `bfc4ddce` and engine `b3192bfc`.
+It consolidates the seven requests landed
+since `v1.3.0`: [#183](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/183)
+(emission ordering), [#184](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/184)
+(coded run stops), [#185](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/185)
+(input manifests), [#186](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/186)
+(collection history and binding), [#188](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/188)
+(CI history), [#189](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/189)
+(reference tests), and [#190](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/190)
+(emitted-string regressions and edge cases). Recorded-output support from
+engine request #356 is excluded. The pre-tag validation used these commits
+with `VERSION` equal to `1.3.0`; those results are not post-tag measurements.
+
+### Compatibility and migration
+
+- Codegen 1.4.0 supports only engine `v1.4.0`. Regenerate every strategy's C++
+  and relink with that release's generated headers and `libpineforge.a`.
+  The pair retains C ABI version 4, settings/capability API version 1 and the
+  `engine_script_run_v19` epoch; equal version numbers for those interfaces
+  do not make mixed engine/codegen releases supported.
+  A report's fingerprint records engine/codegen versions, generated C++'s
+  hash and the paired engine's corrected provenance values. The retained
+  epoch and hash domain tags do not promise equal fingerprints, state-hash
+  values or trades across 1.3.0 and 1.4.0.
+- Emitted C++ changes, including common run-stop shims and collection history
+  wrappers. Do not reuse a 1.3.0 strategy library or assume source identity.
+  The public Python call signatures and override keys stay the same, but
+  `inputs` values and the Python/Pyodide success envelopes change as described
+  below. These are not blanket byte-identity promises for emission or envelopes.
+- Every manifest row now carries `supported`. When it is `false`, hide the
+  input, exclude it from sweeps and optimization, and do not send a value:
+  the strategy uses its compiled default, and the paired engine refuses a
+  supplied value with `setting_unsupported`. `supported: true` alone does
+  not validate the value's type, bounds or options, or make a shared key safe.
+  A supported empty dropdown and an unsupported string input can both have
+  `options: []`; that list does not determine support.
+- Give each input a unique title before upgrading. Calls with the same title
+  or fallback declaration key still produce separate manifest rows with the
+  same `title`; their `supported` flags do not detect the collision. Different
+  `group=` labels do not separate keys. On the paired 1.4.0 engine's normal
+  checked path, a completed run of such a script has `fingerprint: null` even
+  without an override. Supplying the shared key fails before execution with
+  `setting_rejected`, reason `ambiguous_key`. For example,
+  `Period="7"` returned a success report on 1.3.0, whose legacy setter applied
+  a shared key to all matching inputs. Legacy-path unresolved provenance rows
+  may still appear inside a fingerprint; that differs from the whole
+  fingerprint being null on the checked path.
+- The paired engine's run harness now uses the checked settings API. Stored
+  presets and sweep values must satisfy the compiled input's type, bounds and
+  options. Two other examples that succeeded on 1.3.0 now fail with
+  `setting_rejected`: `Color="color.blue"` (`expected_integer`) and
+  `Choice="15"` for options `[10, 20, 30]` (`invalid_input_option`). A color's
+  manifest still has `type: "string"` and a Pine spelling such as `"color.red"`
+  as its default, but the checked native input requires the packed integer;
+  do not forward that manifest string as a native color value. The checked
+  API also validates parseable numbers, booleans, enum members and known keys.
+  This does not mean all invalid settings previously succeeded:
+  `initial_capital="abc"` and `initial_capital="-1"` already failed on 1.3.0;
+  they now report `expected_finite_decimal` and `value_below_minimum` reasons.
+  Legacy C setters retain their existing behavior.
+- The paired engine adds `strategy_get_last_error_code` and
+  `strategy_get_last_error_args` beside the existing English error getter,
+  under `PINEFORGE_HAS_RUN_FAILURE_CODES_V1`. Its run harness exposes `code`
+  and typed `args` beside `error` on failures. Check the failure channel even
+  when the English message is empty; do not accept a stopped run's partial
+  output as success or parse the English to recover a code. These run failures
+  are distinct from transpile-time `CompileError` diagnostics.
+  `setting_rejected` is catalog class `input`; `setting_unsupported` is class
+  `unsupported`. A deliberate `runtime.error` is `strategy_runtime_error`,
+  class `strategy`. The installed engine entrypoint returns exit 4 for all
+  three codes: exit 4 alone does not select a billing or refund decision.
+- The paired engine certifies scalar input/override types in fingerprint
+  provenance; unresolved values remain explicit rather than being treated as
+  certified native values. This is an engine report change, not another field
+  added to the transpile-time input manifest. See the paired engine's release
+  notes for report resolution reasons and counts.
+
+### Emission and run failures
+
+- Requested-context history resets and TA variant position ties no longer
+  use address or set order; they preserve traversal order. Refusal
+  diagnostics for conflicting scalar history and map locals are hash-seed
+  independent.
+- Generated run stops use stable engine failure codes when the paired engine
+  advertises `PINEFORGE_HAS_RUN_FAILURE_CODES_V1`. No-data and other-symbol
+  stops carry compile-time request provenance; copying their English into
+  `runtime.error` cannot select their codes. Older engines keep the legacy
+  throws and English messages.
+- `runtime.error(message = "...")` now passes the named message. With the
+  coded engine and run harness, a run stopped by `runtime.error()` with an
+  empty or named message no longer reports success or exposes partial results.
+- `str.tonumber` no longer hides a stop raised while evaluating its argument;
+  only numeric parse failures become `na`. Invalid array sizes, substring
+  positions and overflowing format-placeholder indices have checked stops.
+  String parsing and checked substring calls do not capture authored helper-like
+  names; substring arguments retain source order without copying the source text.
+- Generated run wrappers preserve the inner failure code, and latched setter
+  failures and checked strategy construction retain their failure identity.
+
+### Python and Pyodide input metadata
+
+- The transpile-time input manifest (`transpile_full()["inputs"]` and the JSON
+  envelope of the Pyodide package) gains `supported`, the checked-settings
+  receipt's flag, on every input, and reads its defaults, choices and bounds
+  from the descriptor that generates the receipt, with the retained limitations
+  below. No manifest key is renamed or removed, but these values of existing
+  keys change:
+  - Source inputs (`input.source`, a plain `input(close)`): `default` is the
+    series name, where it was `null`, and `options` lists the nine native
+    sources, where it was absent.
+  - Enum inputs: `options` lists the `Enum.member` choices, where it was
+    absent; `default` keeps its `Enum.member` spelling. The compiled receipt
+    encodes that default as its integer member value.
+  - String inputs: a built-in constant publishes its runtime value
+    (`alert.freq_all` is `"all"`, `currency.USD` is `"USD"`; the manifest held
+    the Pine names), a named string constant its value, and the choices of
+    `input.timeframe` and `input.session` are listed. What the receipt cannot
+    represent (`size.small`, `position.top_right`, `na`) has `supported: false`
+    and `options: []`; an unavailable default is `""`, but a representable
+    default survives an unsupported choice. String decoding uses the emitter
+    escape grammar, keeps literal Unicode and escaped backslashes, and stops
+    at the first NUL like the receipt's `std::string(const char*)` constructor.
+    NUL is emitted as a fixed three-digit octal escape even before digits;
+    this is consistency with current native truncation, not lossless NUL storage.
+  - Typed `int`, `float`, `price` and `time` inputs: a signed or
+    named-constant `default` is a number, where it was `null`; `min`, `max` and
+    `step` appear for signed and named-constant bounds (`minval=-80` was left
+    out); an `options=[...]` dropdown lists its numbers. A literal or inlined
+    `bool` default publishes a boolean, not a number.
+  - A plain `input(-5)` or `input(-2.5)` is typed `int` or `float` with its
+    number as `default`, where it was `string` with `null`. The compiled
+    getter and checked receipt keep their existing float type for these
+    signed plain inputs; this manifest correction does not change that lowering.
+
+  Values the receipt computes at run time (`LEN * 2`, `not true`,
+  `timestamp(year, month, ...)`) stay unpublished: the default remains
+  `None`/JSON `null`, an unfoldable bound is omitted, and the whole `options`
+  field is omitted when any numeric choice is unfoldable. An `input.color`
+  retains its Pine spelling as a string default, not the receipt's packed
+  integer; other nonliteral plain `input()` calls remain `string` with no
+  published default (the source case above is the exception). A folded
+  `timestamp("...")` is a publishable literal. These gaps
+  are explicit in `tests/test_input_metadata_receipt.py::KNOWN_LIMITS`, not a
+  claim of arbitrary expression evaluation or language soundness.
+- Documents the timeframe spellings of two surfaces, both stable: a capability
+  receipt records a request's timeframe as the script wrote it (`"D"`), and
+  request discovery and feed keys use the engine's spelling (`"1D"`).
+
+### Collection lowering and refusals
+
+- Bind keyword arguments of the matrix methods and the checked array methods to their own parameter slot, with the omitted optional parameters taking their defaults in place (`matrix.sort(m, order = order.descending)`, `m.submatrix(to_column = 1)`, `a.fill(7.0, index_to = 1)` no longer drop or shift a keyword), and refuse a keyword that names no parameter, or a parameter given twice, with the existing argument diagnostics. A defaulted `submatrix` evaluates its receiver once, an index-only `add_row` / `add_col` takes any numeric index, and a bound `array.concat` result (`c = a.concat(b)`, `c := array.concat(a, b)`) keeps the unsupported-function refusal. An array history that reaches a user function's or method's parameter keeps its earlier copy lowering and the earlier refusal of a callee that checks it with `na()`; a bound missing-history matrix reports the recorded na-ID runtime error.
+- Compile matrix/matrix and matrix/scalar `matrix.sum` overloads with matrix-valued results, including helpers and history. Support scalar `matrix.diff`/`matrix.mult` and omitted optional arguments to matrix row/column insertion, submatrix, sort and array fill; unsupported matrix/vector multiplication and bound `array.concat` results report an existing unsupported-function diagnostic instead of failing C++ compilation.
+- Preserve na array IDs when a history offset has no value, including aliases and `na()`-only bindings; array methods on those IDs report the existing runtime error instead of crashing. Bounds-check legacy collection-element reads and writes to prevent unchecked access.
+
+The inherited follow-ups remain: keywords on UDT matrix fields, `matrix.new`
+and array methods outside the checked table; `matrix.fill` range handling
+(both spellings still fill the whole matrix); matrix diff/mult dimension
+checks; and nullable history across callable/iteration shapes not covered by
+the documented lowering. This release does not claim those cases resolved.
+
+### Emitted-string edge cases and maintenance
+
+- Return the prefix or ticker of the supplied symbol in `syminfo.prefix(symbol)`
+  and `syminfo.ticker(symbol)` instead of always reading the chart symbol; the
+  variable forms, no-argument calls and direct chart-ID calls keep their
+  chart lowering. Supplied-symbol calls split at the first colon; a prefix
+  is empty without a colon or with no ticker after it, and a ticker without
+  a colon is the full string. Non-string arguments still compile and yield
+  an empty string, including the retained string-`na` typing gap.
+- Refuse malformed library versions with the existing import diagnostic instead
+  of allowing them to raise outside the JSON gate, including non-ASCII decimal
+  digits and ASCII versions exceeding Python's integer-conversion limit.
+- Reserve generated receipt exports and version macros against script names.
+- Escape embedded NUL values in generated C++ string literals, and strengthen
+  emitted-string regression tests with explicit emitter reach and round trips.
+- CI fetches full branch history for historical reference tests (#188); two
+  whole-C++ comparisons use the accepted immutable scaffold (#189). These
+  changes affect verification only, not the compiler or execution semantics.
+
+The hardening wording remains scoped to the previously documented emitted-string
+validation and escaping; these edge-case repairs and regression checks are not
+a new arbitrary-source security guarantee. No exploit payloads are included.
+
+### Known issues with consumers
+
+The new numeric options expose an exact-type comparison in
+`pineforge-hpo` 0.11.0: a JSON integer `20` is refused with
+`invalid_input_option` for an `input.float` choice `20.0`, although the
+numbers are equal. For HPO 0.11.0, send each selected value with the number
+type the original manifest publishes for that option: `20.0` when it lists
+`20.0` (explicit JSON `20.0` or a Python float), and integer `20` when it lists
+`20`. A float input written with whole-number-literal options such as
+`options=[10, 20, 30]` publishes integer options; mixed lists retain mixed
+number types. The input's `float` type alone does not choose the workaround.
+
+This can affect a caller that reads a float-spelled manifest default and
+sends it back through JavaScript's ordinary JSON serialization, which writes
+a whole-number value as `20`, losing its float spelling. Writing `20.0` in
+JavaScript before ordinary serialization does not preserve that distinction;
+preserve each option's original number type at the HPO boundary. Upgrade to
+HPO 0.11.1 or a later release containing the fix when available. This fix is
+separate from the engine/codegen release; HPO 0.11.1 has not been released at
+the time of writing.
+
+### Recorded validation and grades
+
+The landed #190 candidate recorded 9,254 engine-enabled pytest passes with
+12 audited skips, 2,164 focused passes each under GCC and Clang without skips,
+314 public corpus compilation passes, and 279 fixtures in each of the JSON
+and Pyodide fixture-parity checks. Those
+are the request's retained native measurements, not a new native suite run
+for this documentation change. The release-pair baseline records
+excellent: <!-- pf:releases[1.4.0].scoreboard.excellent|int -->7,983<!-- /pf -->;
+strong: <!-- pf:releases[1.4.0].scoreboard.strong|int -->6<!-- /pf -->;
+graded: <!-- pf:releases[1.4.0].scoreboard.graded|int -->7,989<!-- /pf --> probes,
+with <!-- pf:releases[1.4.0].scoreboard.belowStrong|int -->0<!-- /pf --> below strong
+and <!-- pf:releases[1.4.0].scoreboard.engineErrors|int -->0<!-- /pf --> engine errors.
+These are recorded grading outcomes, not a statement that no internal attempt
+ever failed. Baseline <!-- pf:releases[1.4.0].scoreboard.id|code -->`pineforge-parity-baseline-20261007-engine-b3192bfc`<!-- /pf -->
+measures engine <!-- pf:releases[1.4.0].scoreboard.engineCommit|short-code -->`b3192bfc`<!-- /pf -->
+and codegen <!-- pf:releases[1.4.0].scoreboard.codegenCommit|short-code -->`bfc4ddce`<!-- /pf -->;
+these quantities render from the public release facts, not numeric overrides.
+
+## 1.3.0 — 2026-10-06
+
+A minor release: generated strategy libraries gain two receipts beside 1.2.0's
+capability receipt, the confirmed-bar receipt, which engine `v1.3.0`'s live
+runner reads, and the order-shapes receipt; a string dropdown that uses a
+built-in constant no longer breaks the checked settings; and the package is
+licensed under the PineForge Source License 1.2. It covers the changes merged
+to `main` since 1.2.0:
+[#173](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/173) and
+[#178](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/178) add
+the receipts to the emitted C++,
+[#179](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/179)
+changes its checked settings metadata,
+[#177](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/177)
+replaces the license, string values derived from a script are validated and
+escaped wherever they are written into generated C++ (see "Hardening"),
+[#174](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/174)
+renders the README's scoreboard, and
+[#175](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/175)
+changes the repository's CI only. Codegen `1.3.0` supports only engine
+`v1.3.0`. Engine `v1.3.0`'s `<pineforge/pineforge.h>` is the same file as
+`v1.2.0`'s: the pair keeps C ABI version 4, `PF_SETTINGS_API_VERSION` and
+`PF_CAPABILITIES_API_VERSION` 1 and the script ABI epoch
+`engine_script_run_v19`, and no engine header declares the new receipt
+functions, which a host looks up in the library by name.
+
+### Compatibility and migration
+
+- Regenerate C++ with 1.3.0 and relink it against engine `v1.3.0`'s headers
+  and `libpineforge.a`. The C++ defines the two new receipts beside the
+  capability functions, only when the engine's `pineforge/pineforge.h` defines
+  both `PF_SETTINGS_API_VERSION` and `PF_CAPABILITIES_API_VERSION`, as engine
+  `v1.3.0`'s does. Engine `v1.2.0`'s header defines both too; that does not
+  make 1.3.0 with engine `v1.2.0` a supported pair. C++ generated by 1.2.0 has
+  neither receipt, and engine `v1.3.0`'s live runner keeps its original
+  receipt policy for it (see "Confirmed-bar receipt").
+- Every generated C++ file changes: it gains the two receipts. Beyond that,
+  the C++ does not change for the engine's 325 public corpus sources and this
+  repository's 277 gate fixtures: each transpiled in a fresh process, 1.3.0's
+  C++ with the confirmed-bar and order-shapes functions removed is 1.2.0's C++
+  byte for byte, and the 13 fixtures the gate expects to be refused are
+  refused with the same message. Elsewhere, #173 changes the capability
+  receipt's request entries and `unresolved` list, and #179 the settings
+  metadata of a string input that uses a built-in constant (see below),
+  shapes none of those sources has. The trading code is unchanged.
+- The Python and JSON contract does not change: no argument, result key or
+  envelope is added, removed or renamed. Since 1.2.0 the package's code
+  changed only in the code generator (`pineforge_codegen/codegen/`) and its
+  support checker (`pineforge_codegen/support_checker.py`):
+  `pineforge_codegen/__init__.py`, `pineforge_codegen/errors.py`,
+  `gate/glue.py` and `pineforge_codegen/diagnostics_catalog.json` (628 codes)
+  are 1.2.0's files. For the 602 sources above, each in a fresh process,
+  `transpile_full()`'s result without `cpp`, the diagnostics' codes and
+  arguments included, and the `transpile_json` envelope without `cpp` are
+  1.2.0's. The GitHub release attaches the catalog as
+  `diagnostics_catalog-v1.3.0.json`.
+- Report keys: the engine's Docker harness (`docker/run_json.py`, which the
+  `pineforge-release` image runs) is the same file in engine `v1.3.0` as in
+  `v1.2.0`, so no report key is added, removed or renamed;
+  `metrics.equity.sharpe_tv` and `sortino_tv` (`EQUITY_REPORT_KEYS`) are
+  unchanged, and the engine's ADR-0001 keeps serialized report keys as they
+  are. A report's fingerprint still differs between 1.2.0 and 1.3.0, since it
+  records the engine and codegen versions and the generated C++'s hash, and
+  the engine's Pine adapter changes since `v1.2.0`
+  ([pineforge-engine#341](https://github.com/pineforge-4pass/pineforge-engine/pull/341),
+  [#345](https://github.com/pineforge-4pass/pineforge-engine/pull/345),
+  [#347](https://github.com/pineforge-4pass/pineforge-engine/pull/347)) can
+  change a run's trades.
+- 1.3.0 is the first release under the PineForge Source License 1.2. 1.2.0
+  shipped under the PineForge Source License 1.1, and releases up to and
+  including 1.1.0 under "PineForge Codegen — License"; copies of each release
+  keep the license it shipped with (see "License").
+
+### Confirmed-bar receipt
+
+From [#173](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/173):
+
+- Built against engine `v1.3.0`, a generated strategy library also defines
+  `strategy_confirmed_bar_api_version()`, which returns 1, and
+  `strategy_confirmed_bar_receipt(s, json, capacity, required, error,
+  error_capacity)`, with the buffer protocol and statuses of
+  `strategy_capabilities_receipt`. Its canonical JSON is written into the C++
+  when it is generated, as the capability receipt's is, and has the keys
+  `version`, `requests` (the capability receipt's request fields and the
+  lowered `expression`), `orders` and `intrabar_persistence`. `orders` lists
+  the distinct classified shapes of the script's `strategy.*` order calls,
+  sorted: `entry:market`, `entry:stop`, `entry:limit`, `exit:short_bracket`
+  and `close:market` for the modeled calls and arguments, and the call's name
+  marked unproven, such as `strategy.exit (unproven exit terms)`, for any other
+  call or argument, risk rules and an order ID that is not a string literal
+  included. With `process_orders_on_close=true`, `strategy()` sizing, slippage
+  or account settings outside the tested literal profiles add
+  `strategy() (unproven POOC sizing, slippage or account settings)`.
+- The capability receipt keeps its version and keys, but its request entries
+  now take their timeframe, Heikin-Ashi flag and feed from the request's
+  registration, as the confirmed-bar receipt's do. A timeframe held by a
+  constant global (`htf = "D"`) or passed as a literal to a helper called once
+  (`f("5")`) is that timeframe, where 1.2.0 wrote the name (`htf`) and listed
+  `request.security[N].timeframe` in `unresolved`. A Heikin-Ashi request of the
+  chart's symbol is `feed: "chart"`, where 1.2.0 wrote `auxiliary` and set
+  `requirements.auxiliary_security_feeds`. Symbol `""`, which lowers through
+  another symbol's feed, is `feed: "auxiliary"` and sets
+  `requirements.auxiliary_security_feeds`, where 1.2.0 wrote `chart`. A request
+  of `close`, `close[1]`, `ta.sma(close, 4)` or `ta.ema(close, 3)` in a script
+  that declares its own `close` adds
+  `request.security.expression (user-bound close)` to `unresolved`. An input,
+  reassigned or other run-time timeframe stays unresolved.
+- Engine `v1.3.0`'s live runner, `pineforge-live`, reads both receipts
+  ([pineforge-engine#342](https://github.com/pineforge-4pass/pineforge-engine/pull/342)),
+  checks that they agree and fails closed on a malformed field or a missing
+  proof. With the confirmed-bar receipt it admits a same-chart request in the
+  proven shapes the engine's `docs/strategy-capabilities.md` lists (such as
+  `close` requested at `5`, `60` or `D`, on confirmed one-minute bars) and a
+  standalone close-only `varip` on script clock `1`, where engine `v1.2.0`'s
+  runner refused every request and every `varip`. Two requests together, a
+  request with `varip`, and `process_orders_on_close=true` whatever the order
+  shapes stay refused. A library without the confirmed-bar receipt, such as
+  one generated by 1.2.0, keeps the original receipt's policy. A batch run
+  reads neither receipt, and its computation is unchanged.
+
+### Order-shapes receipt
+
+From [#178](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/178):
+
+- A generated strategy library also defines
+  `strategy_order_shapes_api_version()`, which returns 1, and
+  `strategy_order_shapes_receipt(s, json, capacity, required, error,
+  error_capacity)`, with the same buffer protocol, whether
+  `process_orders_on_close` is on or off. Its canonical JSON describes the
+  strategy's order calls as they are lowered, for closing-time order
+  processing: the keys are `version`, `process_orders_on_close`, `calls`,
+  `entry_ids`, `host_reads`, `settings` and `unmodeled`. `calls` has one entry
+  per lowered `strategy.entry`, `strategy.order`, `strategy.exit`,
+  `strategy.close`, `strategy.close_all`, `strategy.cancel` or
+  `strategy.cancel_all` site, in source order, classing each parameter the
+  call passes: a number as `absent` (the default), `literal`, `never_na` or
+  `maybe_na`, and text, enums, directions and IDs in classes of their own, an
+  ID without its string; a site in a loop, a user function or a method is
+  marked `repeatable`. `entry_ids` counts the IDs that `strategy.entry` and
+  `strategy.order` sites set, by direction, shared and repeated; `host_reads`
+  lists the execution members the generated C++ references; `settings` holds
+  the compiled `strategy()` order settings (`pyramiding`, `default_qty_type`,
+  `initial_capital`, `slippage`, ...), not later overrides; `unmodeled` names
+  every other `strategy.*` call that is not read-only, risk rules included.
+- The receipt describes the calls; it is not an admission decision. Engine
+  `v1.3.0` does not read it: the runner-side policy that reads it ships in a
+  separate engine change. #178 leaves the capability and confirmed-bar
+  receipts byte for byte as they were, the confirmed-bar `orders` included
+  (`tests/test_order_shapes.py` pins both), and the trading code unchanged.
+  The [public contract](docs/PUBLIC_CONTRACT.md#optional-compiled-execution-capabilities)
+  describes both new receipts.
+
+### Checked settings
+
+From [#179](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/179):
+
+- A strategy whose `input.string` dropdown uses a built-in constant as its
+  default or an option no longer breaks its checked settings. 1.2.0 wrote a
+  display constant's integer code, such as `size.tiny`'s or
+  `position.top_left`'s, where an option of the settings metadata needs a
+  string, so building the metadata made a string from a null pointer and
+  `strategy_get_effective_settings` or `strategy_set_input_checked` failed or
+  crashed. A constant that the generated code reads as a string
+  (`alert.freq_*`, `order.ascending` and `descending`, `session.regular` and
+  `extended`, and the `currency.*` and `format.*` members, which publish their
+  own names) keeps its exact default and choices. A default or option with no
+  faithful string marks the input `"supported": false` in the settings
+  receipt, with `"options": []` and, when the default is such a constant,
+  `"default": ""`, where 1.2.0 published the input as supported;
+  `strategy_set_input_checked` refuses it with `PF_SETTINGS_UNSUPPORTED`. The
+  legacy `strategy_set_input`, the input getters and the strategy's execution
+  are unchanged.
+
+### Hardening
+
+- String values derived from a script are validated and escaped wherever
+  they are written into generated C++. The generated C++ of the 602 sources
+  measured under "Compatibility and migration" does not change.
+
+### License
+
+From [#177](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/177):
+
+- 1.3.0 is the first release under the PineForge Source License 1.2.
+  Compared with 1.1 it changes two places and nothing else. In the Personal
+  Trading section, an account that a proprietary-trading firm or a
+  funded-trader program provides or allocates to the person to trade,
+  including a challenge, evaluation or simulated account, whether the capital
+  in it is real or simulated, is not the person's own account and is not
+  funded by the person's own capital. In the Commercial Use section, the
+  capital in such an account is investment capital whether it is real or
+  simulated, so trading it, or researching, developing or backtesting
+  strategies for it, is Investment Management, which `LICENSE` makes
+  Commercial Use for every individual and every organization unless it is
+  Personal Trading. 1.2.0 shipped under the PineForge Source License 1.1, and
+  releases up to and including 1.1.0 under "PineForge Codegen — License", the
+  PolyForm Noncommercial License 1.0.0 with PineForge's supplemental sections;
+  copies of those releases keep the license they shipped with. `LICENSE` is the
+  controlling text; `LEGAL.md` summarizes it and is not legal advice.
+- Packaging: the PyPI classifier and `@pineforge/codegen-pyodide`'s
+  `package.json` license field are 1.2.0's; the `LICENSE` both packages carry
+  is version 1.2.
+
+### Documentation
+
+- The README's scoreboard of `main` renders from the facts tokens of
+  `pineforge-release` at 3e39d64
+  ([#174](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/174)):
+  baseline `pineforge-parity-baseline-20261005-input-reanchor-781b8f00`
+  (engine 3c414528, this repository at 39545379), 7,975 excellent and 14
+  strong of 7,989 graded probes, none below strong.
+  Release 1.3.0 is graded on registry baseline <!-- pf:releases[1.3.0].scoreboard.id|code -->`pineforge-parity-baseline-20261006-engine-7a1f01c0`<!-- /pf -->,
+  which holds <!-- pf:releases[1.3.0].scoreboard.excellent|int -->7,982<!-- /pf --> excellent and <!-- pf:releases[1.3.0].scoreboard.strong|int -->7<!-- /pf --> strong of <!-- pf:releases[1.3.0].scoreboard.graded|int -->7,989<!-- /pf --> graded probes,
+  and <!-- pf:releases[1.3.0].scoreboard.belowStrong|int -->0<!-- /pf --> below strong. It measured engine <!-- pf:releases[1.3.0].scoreboard.engineCommit|short -->7a1f01c0<!-- /pf -->
+  ([pineforge-engine#347](https://github.com/pineforge-4pass/pineforge-engine/pull/347)'s
+  merge), which v1.3.0 equals in behaviour, and this repository at <!-- pf:releases[1.3.0].scoreboard.codegenCommit|short -->3e50082f<!-- /pf -->
+  ([#177](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/177)'s
+  merge). The pr-gates of the later code changes, #178's receipts and the
+  hardening of emitted string values, changed no graded probe, and the
+  release's other changes are documentation.
+- `docs/PUBLIC_CONTRACT.md` describes the confirmed-bar and order-shapes
+  receipts ([#173](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/173),
+  [#178](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/178)),
+  and the README's License section, `LEGAL.md` and the npm README name the
+  PineForge Source License 1.2
+  ([#177](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/177)).
+
+## 1.2.0 — 2026-10-05
+
+A minor release: generated strategy libraries gain the compiled execution
+capability receipt that engine `v1.2.0` adds to the C ABI, every diagnostic
+carries a stable code and named arguments, and the package is licensed under
+the PineForge Source License 1.1. It covers the changes merged to `main` since
+1.1.0:
+[#167](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/167)
+changes the emitted C++,
+[#166](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/166)
+adds diagnostic codes to the Python and JSON results and raises a script's
+first error in source order again,
+[#171](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/171)
+classifies diagnostic codes in linear time, moves to the PineForge Source
+License 1.1 and renders the README's scoreboard, and
+[#168](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/168)
+replaces the license. Codegen `1.2.0` supports only engine `v1.2.0`. Engine
+`v1.2.0` defines `PF_CAPABILITIES_API_VERSION` (1) and declares two functions
+in `<pineforge/pineforge.h>`
+([pineforge-engine#332](https://github.com/pineforge-4pass/pineforge-engine/pull/332))
+that the C++ of codegen 1.2.0 defines; the pair keeps C ABI version 4 and the
+script ABI epoch `engine_script_run_v19`.
+
+### Compatibility and migration
+
+- Regenerate C++ with 1.2.0 and relink it against engine `v1.2.0`'s headers
+  and `libpineforge.a`. The C++ defines the capability functions only when the
+  engine's `pineforge/pineforge.h` defines both `PF_SETTINGS_API_VERSION` and
+  `PF_CAPABILITIES_API_VERSION`, as engine `v1.2.0`'s does. Against headers
+  without `PF_CAPABILITIES_API_VERSION`, such as engine `v1.1.0`'s, that block
+  compiles to nothing and the library has no receipt; this does not make such
+  a pair supported. C++ generated by 1.1.0 has no receipt either. Engine
+  `v1.2.0`'s live runner warns that it cannot prove a library without a
+  receipt eligible, and runs it (see "Compiled execution capabilities").
+- Every generated C++ file changes: it gains the capability block. Beyond
+  that, the C++ does not change: for the engine's 325 public corpus sources
+  and this repository's 277 gate fixtures, each transpiled in a fresh process,
+  1.2.0's C++ with the capability block removed is 1.1.0's C++ byte for byte,
+  and the 13 fixtures the gate expects to be refused are refused with the same
+  message. A script name spelled `strategy_capabilities_api_version` or
+  `strategy_capabilities_receipt` is renamed in the C++ (for example
+  `pf_safe_strategy_capabilities_receipt`), so a script cannot shadow the new
+  functions; input keys are unaffected.
+- The Python and JSON contract is additive: each `Diagnostic` gains the
+  properties `code` and `args`, `pineforge_codegen` exports
+  `diagnostics_catalog()` and `render_diagnostic()`, and each JSON diagnostic
+  of `gate/glue.py`'s `transpile_json` success and error envelopes gains the
+  keys `code` and `args` (see "Diagnostic codes"). No argument, result key or
+  envelope is removed or renamed: `transpile()` and `transpile_full()` keep
+  their signatures and result keys, the envelopes keep every key they had, and
+  each diagnostic keeps its `message`, `hint`, severity and location. One
+  result changes: the error raised for a script with errors in more than one
+  place (see "First error in source order").
+- Report keys: the engine's Docker harness (`docker/run_json.py`, which the
+  `pineforge-release` image runs) is the same file in engine `v1.2.0` as in
+  `v1.1.0`, so no report key is added, removed or renamed;
+  `metrics.equity.sharpe_tv` and `sortino_tv` (`EQUITY_REPORT_KEYS`) are
+  unchanged, and the engine's ADR-0001 keeps serialized report keys as they
+  are. A report's fingerprint still differs between 1.1.0 and 1.2.0, since it
+  records the engine and codegen versions and the generated C++'s hash, and
+  the engine's Pine adapter changes since `v1.1.0` (such as
+  [pineforge-engine#330](https://github.com/pineforge-4pass/pineforge-engine/pull/330))
+  can change a run's trades.
+- 1.2.0 is the first release under the PineForge Source License 1.1. Releases
+  up to and including 1.1.0 keep the license they shipped with (see
+  "License").
+
+### Compiled execution capabilities
+
+From [#167](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/167):
+
+- Built against engine `v1.2.0`, a generated strategy library defines
+  `strategy_capabilities_api_version()`, which returns
+  `PF_CAPABILITIES_API_VERSION` (1), and `strategy_capabilities_receipt(s,
+  json, capacity, required, error, error_capacity)`, which writes the
+  strategy's capability receipt. It uses the statuses and the buffer protocol
+  of 1.1.0's `strategy_get_effective_settings`: called with a NULL buffer and
+  0, it returns `PF_SETTINGS_BUFFER_TOO_SMALL` and the size to allocate, the
+  NUL included; a short buffer gets an empty string, never partial JSON; a
+  NULL strategy returns `PF_SETTINGS_INVALID_ARGUMENT`; no exception gets
+  through. The base C ABI does not change.
+- The receipt is canonical JSON (sorted keys, compact separators) written
+  into the C++ when it is generated, not read from a running strategy: every
+  handle returns the same bytes, before and after runs and setting changes.
+  Version 1 has the keys `version`, `declarations`, `requests`,
+  `requirements` and `unresolved`. `declarations` holds the `strategy()`
+  values of `calc_on_every_tick`, `calc_on_order_fills`,
+  `calc_on_every_history_tick`, `process_orders_on_close`,
+  `use_bar_magnifier`, `fill_orders_on_standard_ohlc`,
+  `backtest_fill_limits_assumption`, `currency`, `timeframe`,
+  `timeframe_gaps` and `dynamic_requests`, Pine's defaults where omitted;
+  positional arguments are read in Pine's parameter order. `requests` lists
+  each `request.security` and `request.security_lower_tf` site, recorded
+  request and request lowered to a run-time stop, with its function, symbol,
+  timeframe, lookahead, gaps, Heikin-Ashi flag and feed (`chart`,
+  `auxiliary`, `recorded` or `unpinned`). `requirements` says whether the
+  script needs other symbols' feeds, an FX curve (a `currency` other than
+  `currency.NONE`), recorded series or intrabar persistence (`varip`).
+  `unresolved` names what the receipt cannot state as a literal (a nonliteral
+  `strategy()` argument, a request's nonliteral timeframe or lookahead, a
+  request lowered to a run-time stop) and every use of `barstate.isrealtime`,
+  `timenow`, `barstate.islast`, `barstate.islastconfirmedhistory`,
+  `last_bar_index` and `last_bar_time`, in plots, labels and tables too. The
+  receipt proves declarations only, not that a stream computes what a batch
+  run computes.
+- A host reads the receipt before it runs a strategy, to tell whether its
+  execution mode can honour what the strategy declares. Engine `v1.2.0`'s
+  live runner, `pineforge-live`, reads it before it opens its ledger
+  ([pineforge-engine#332](https://github.com/pineforge-4pass/pineforge-engine/pull/332))
+  and refuses, naming the requirement, intrabar calculation
+  (`calc_on_every_tick`, `calc_on_order_fills`, `calc_on_every_history_tick`),
+  `process_orders_on_close`, the bar magnifier, standard-OHLC fills, nonzero
+  limit-fill verification, a `currency` or a `timeframe` declared in
+  `strategy()`, every true requirement, every request whatever its
+  timeframe, and every name in `unresolved`. A library without the
+  extension, such as one generated by 1.1.0, gets a warning that its
+  eligibility cannot be proved, and runs, its requests included. A batch run
+  does not read the receipt, and its computation is unchanged. The engine's
+  `docs/strategy-capabilities.md` gives the schema and the runner's policy,
+  and the
+  [public contract](docs/PUBLIC_CONTRACT.md#optional-compiled-execution-capabilities)
+  the codegen side.
+
+### Diagnostic codes
+
+From [#166](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/166):
+
+- Every diagnostic carries a stable `code` (`PF-E1203` for an error,
+  `PF-W0412` for a warning) and `args`, the named raw values (identifiers,
+  types, keywords, numbers) its English `message` and `hint` were built from:
+  in `transpile_full(...)["diagnostics"]`, in `CompileError.diagnostics` and
+  in the JSON diagnostics of the `transpile_json` envelopes. They are read off
+  the diagnostic's text when first asked for, after the transpile, so the
+  emitted C++ does not depend on them; `message` and `hint` keep their text.
+- `diagnostics_catalog()` returns the catalog, and `render_diagnostic(code,
+  args)` the English `(message, hint)` a code renders, equal to the
+  diagnostic's byte for byte. The catalog (schema
+  `pineforge-diagnostics-catalog/v1`, 628 codes) gives each code its
+  severity, area, ICU MessageFormat message and hint templates, argument
+  kinds and a one-line explanation, so an application can translate a
+  diagnostic by its code. It ships in the package as
+  `pineforge_codegen/diagnostics_catalog.json`, in
+  `@pineforge/codegen-pyodide` as the `./diagnostics_catalog.json` export,
+  and with the GitHub release as `diagnostics_catalog-v1.2.0.json`.
+- A code is never removed or reused, and a changed meaning gets a new code
+  (`tests/fixtures/diagnostic_codes_pin.json`). See
+  [Diagnostic codes](docs/PUBLIC_CONTRACT.md#diagnostic-codes).
+
+### First error in source order
+
+- 1.1.0's settings metadata read every input's `defval`, `options`,
+  `minval`, `maxval` and `step` ahead of the script body, so an error there,
+  such as an unknown name in a later input's `minval`, was raised before an
+  error on an earlier line. 1.2.0 raises the script's first error in source
+  order again, as 1.0.1 did
+  ([#166](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/166)).
+  The emitted C++ does not change.
+
+### Security
+
+- Classifying a diagnostic's code no longer stalls on crafted script text
+  ([#171](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/171)).
+  As #166 merged it, the classifier matched each catalog template as a
+  backtracking regular expression over the message and hint, which carry text
+  the script spells: 1.8 KB of one template's text took 0.55 s to classify
+  and 3.4 KB took 23 s, a denial of service for `transpile_json`, which
+  classifies every diagnostic it returns, and for any host that reads
+  `code` or `args`. Classification now takes time linear in the text: the
+  same text grown to 6.6 MB classifies in milliseconds, with the same codes
+  and arguments. No release had the stall: it was on `main` from #166 to
+  #171, and 1.1.0 has no diagnostic codes.
+
+### License
+
+From [#168](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/168)
+and [#171](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/171):
+
+- 1.2.0 is the first release under the PineForge Source License 1.1, whose
+  licensor is pineforge, LLC. Releases up to and including 1.1.0 shipped
+  under "PineForge Codegen — License", the PolyForm Noncommercial License
+  1.0.0 with PineForge's supplemental sections, and copies of those releases
+  keep that license. The PineForge Source License is not a PolyForm license.
+  `LICENSE` is the controlling text; `LEGAL.md` summarizes it and is not
+  legal advice.
+- The permitted purposes, free of charge, are noncommercial purposes,
+  personal uses, use by the noncommercial organizations `LICENSE` lists for
+  their teaching, research and other operations, and Personal Trading: a
+  natural person's research, development and backtesting of strategies and
+  execution of trades for their own account with their own capital, as
+  `LICENSE` defines them. Investment Management (managing, advising on or
+  trading investment capital, researching, developing or backtesting
+  strategies for it, or operating the software for others who do, whoever
+  the capital belongs to and whether or not for a fee) is Commercial Use for
+  every individual and every organization, noncommercial organizations
+  included, unless it is Personal Trading. So is any other use that is not a
+  permitted purpose, such as use by, for or on behalf of a company, fund,
+  partnership or other organization. Commercial Use needs a commercial
+  license from pineforge, LLC (enterprise@pineforge.dev).
+- Distributing copies is not Commercial Use, except that distributing the
+  software, changed or not, embedded in or bundled with a product or service
+  made available to others is Commercial Use unless it is a permitted
+  purpose. That exception is what 1.1 adds to the PineForge Source License
+  1.0, which #168 put on `main` and no release carried.
+- `LICENSE` defines Output: the code the software generates, such as the
+  C++ it generates from PineScript, and any program or library built from
+  it; backtest results, charts, reports and trade signals are not Output.
+- Packaging: the PyPI classifier is `License :: Other/Proprietary License`
+  (it was `License :: Free for non-commercial use`), and
+  `@pineforge/codegen-pyodide`'s `package.json` says
+  `"license": "SEE LICENSE IN LICENSE"` (it said
+  `PolyForm-Noncommercial-1.0.0`) and the package contains `LICENSE`.
+
+### Documentation
+
+- The README's scoreboard of `main` renders from the facts tokens of
+  `pineforge-release` at 03b8dcc
+  ([#171](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/171)):
+  baseline `pineforge-parity-baseline-20261004-engine-6b77f061` (engine
+  6b77f061, this repository at 285ac035), 7,970 excellent and 19 strong of
+  7,989 graded probes, none below strong.
+  Release 1.2.0 is graded on registry baseline
+  `pineforge-parity-baseline-20261005-engine-52292db9`: 7,970 excellent and
+  19 strong of 7,989 graded probes, none below strong, with engine 52292db9
+  ([pineforge-engine#339](https://github.com/pineforge-4pass/pineforge-engine/pull/339)'s
+  merge), which v1.2.0 equals in behaviour, and this repository at 48e7a13b,
+  whose emitted C++ is codegen 1.2.0's: the release's remaining changes are
+  documentation.
+- `docs/PUBLIC_CONTRACT.md` describes the capability functions
+  ([#167](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/167))
+  and diagnostic codes
+  ([#166](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/166)).
+  The README's License section and `LEGAL.md` name the PineForge Source
+  License and pineforge, LLC and give enterprise@pineforge.dev for commercial
+  licenses, and `CONTRIBUTING.md` names pineforge, LLC as the party a
+  Contributor License Agreement grants rights to
+  ([#168](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/168),
+  [#171](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/171)).
+
+## 1.1.0 — 2026-10-04
+
+A minor release: generated strategy libraries gain the checked settings
+functions that engine `v1.1.0` adds to the C ABI, and `transpile_full()` lists
+the other symbols' feeds a script requests. It covers the changes merged to
+`main` since 1.0.1:
+[#159](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/159)
+changes the emitted C++,
+[#164](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/164)
+adds request discovery to the Python and JSON results, and
+[#160](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/160) and
+[#162](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/162) the
+documentation. Codegen `1.1.0` supports only engine `v1.1.0`. Engine
+`v1.1.0` declares six functions in `<pineforge/pineforge.h>`
+([pineforge-engine#317](https://github.com/pineforge-4pass/pineforge-engine/pull/317))
+that the C++ of codegen 1.1.0 defines; the pair keeps C ABI version 4 and the
+script ABI epoch `engine_script_run_v19`.
+
+### Compatibility and migration
+
+- Regenerate C++ with 1.1.0 and relink it against engine `v1.1.0`'s headers
+  and `libpineforge.a`. The C++ includes `pineforge/checked_settings.hpp` and
+  compiles the checked settings functions only when the engine's headers
+  provide that file and define `PF_SETTINGS_API_VERSION` in
+  `pineforge/pineforge.h`, as engine `v1.1.0`'s do. Engine `v1.1.0`'s library
+  refuses to begin a run of a strategy whose setter failed (see "Exceptions at
+  the C ABI"). C++ generated by 1.0.1 has neither the checked functions nor
+  the exception handling.
+- Every generated C++ file changes: it gains the settings code and the
+  exception handlers described below. Beyond that, the C++ changes only for
+  the enum defaults and the renamed names described below: for the engine's
+  325 public corpus sources and this repository's 277 gate fixtures, 1.1.0's
+  C++ with the settings code removed (`tests/_legacy_cpp.py`) is 1.0.1's C++
+  byte for byte, and the 13 fixtures the gate expects to be refused are refused
+  with the same message.
+- Request discovery does not change the emitted C++
+  ([#164](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/164)):
+  the engine's 325 public corpus sources and this repository's 540
+  test-fixture `.pine` files transpile to the same C++ as before it, byte for
+  byte, each in a fresh process, and the 51 refused are refused with the same
+  message.
+- The Python and JSON contract is additive: `transpile_full()`'s result and
+  `gate/glue.py`'s `transpile_json` success envelope gain the key `requests`,
+  and each `input.symbol` entry of the input manifest gains
+  `"kind": "symbol"` (see "Request discovery"). No argument, result key or
+  envelope is removed or renamed, and `transpile()` and the error envelope are
+  unchanged. One value changes: the `default` reported for an `input.enum`
+  whose default is a variable (see "Enum input defaults").
+- Report keys: the JSON report of the engine's Docker harness
+  (`docker/run_json.py`, which the `pineforge-release` image runs) keeps every
+  key it had with 1.0.1, `metrics.equity.sharpe_tv` and `sortino_tv` included,
+  and adds `applied_runtime.syminfo`, `{"qty_step": v, "mincontract": v}`,
+  present only when the `--syminfo` / `PINEFORGE_SYMINFO` file carries a valid
+  `syminfo.mincontract`, which the harness now applies as the lot grid
+  ([pineforge-engine#322](https://github.com/pineforge-4pass/pineforge-engine/pull/322));
+  1.0.1 ignored it. `fingerprint.provenance.runtime` equals
+  `applied_runtime`, so a run on such a grid has a different fingerprint; for a
+  run without one, #322 changes no byte of the report apart from
+  `elapsed_seconds`. A `mincontract` the harness cannot apply is new failure
+  output: one stdout line `{"engine":"pineforge","error":...}`, harness exit
+  status 1 and image entrypoint exit status 4 (the existing backtest-failure
+  status), with `syminfo.mincontract must be a positive finite number, got
+  <json>` for an invalid value, or `the strategy library has no
+  strategy_set_syminfo_metadata, so syminfo.mincontract cannot be applied` for
+  a library without that function.
+- The same harness also installs other symbols' bars for `request.security`
+  on another symbol: `--symbol-feeds <index.json>` (the image's
+  `PINEFORGE_SYMBOL_FEEDS`), a JSON index keyed by the exact symbol string the
+  script passes and by timeframe, each feed an OHLCV CSV, with the symbol's
+  catalog `syminfo`
+  ([pineforge-engine#327](https://github.com/pineforge-4pass/pineforge-engine/pull/327),
+  [pineforge-release#23](https://github.com/pineforge-4pass/pineforge-release/pull/23)).
+  It needs one feed per requested timeframe: nothing aggregates another
+  symbol's bars. It installs them through `strategy_set_symbol_facts` and
+  `strategy_set_symbol_feed`, C ABI calls since 1.0.0, so the generated C++
+  does not change for it. What it installed is recorded as
+  `applied_runtime.symbol_feeds`, `{"canonicalization": ..., "symbols":
+  {"<symbol>": {"facts": {...}, "feeds": {"<timeframe>": {"bars": ...,
+  "first_ts": ..., "last_ts": ..., "source_values_sha256": ...}}}}}`, present
+  only when it installed a symbol, so such a run has its own fingerprint. An
+  index or a feed it cannot install fails the run the same way: one stdout
+  line `{"engine":"pineforge","error":"--symbol-feeds: ..."}`, harness exit
+  status 1, image entrypoint exit status 4.
+- Between 1.0.1 and 1.1.0 a report's fingerprint differs in any case, since it
+  records the engine and codegen versions and the generated C++'s hash, and
+  the Pine adapter changes in engine `v1.1.0`
+  ([pineforge-engine#315](https://github.com/pineforge-4pass/pineforge-engine/pull/315),
+  [#316](https://github.com/pineforge-4pass/pineforge-engine/pull/316)) can
+  change a run's trades.
+
+### Checked strategy settings
+
+Built against engine `v1.1.0`, a generated strategy library defines
+`strategy_settings_api_version()`, which returns 1, and five checked functions
+([#159](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/159)).
+Each returns a `pf_settings_status_t`, writes its message to an optional
+caller buffer and lets no exception through. The legacy setters still accept
+or ignore what they accepted or ignored, an unknown key included; a value that
+makes one of them throw now fails the strategy (see "Exceptions at the C
+ABI").
+
+- `strategy_set_input_checked` takes the key the legacy getters read: the
+  input's title, else its variable's name, else the empty key. Before it
+  changes anything, it refuses an unknown key, a key two inputs share, an
+  invalid boolean, enum member or option, trailing characters (`3x`), a
+  fractional or out-of-range int (`5.5`, `2147483648.0`), `NaN` and `Inf`, and
+  a value outside the input's `minval` / `maxval`. `step` is not enforced. An
+  `input.enum` is supported only when its options are literal members of one
+  enum.
+- `strategy_set_override_checked` takes `initial_capital`,
+  `commission_value`, `default_qty_value`, `pyramiding`, `slippage`,
+  `process_orders_on_close`, `calc_on_order_fills`, `close_entries_rule`,
+  `default_qty_type` and `commission_type`, with the aliases the legacy setter
+  accepts (such as `strategy.cash`), and refuses an unknown key and an invalid
+  enum value, boolean or number.
+- Both setters refuse once a run has processed a bar or a stream has begun.
+- `strategy_create_checked` refuses a nonempty `params_json`, which the legacy
+  factory ignores.
+- `strategy_get_effective_settings` writes a JSON receipt of every declared
+  input, inline inputs included, in source order, and of the overrides above:
+  type, options, default and effective value as canonical strings, and
+  `min` / `max` / `step` as numbers or `null`. Called with a NULL buffer and 0,
+  it returns `PF_SETTINGS_BUFFER_TOO_SMALL` and the size to allocate.
+- `run_backtest_full_checked` runs the batch `run_backtest_full` runs and
+  returns `PF_SETTINGS_RUN_FAILED` for a failure the run reports and
+  `PF_SETTINGS_EXCEPTION` for an exception.
+- Script names that the settings code uses (`config_`, `inputs_`,
+  `override_`, `last_error`, `last_error_`, `script_bars_processed`,
+  `stream_phase_`, `StreamPhase`, `checked_settings` and the `_pf_` helpers)
+  are renamed in the C++, so a script cannot shadow that code. Input keys are
+  unaffected.
+
+The engine's `pineforge/pineforge.h` and `docs/checked-settings.md` give the
+signatures, the statuses and the buffer rules.
+
+### Exceptions at the C ABI
+
+1.0.1's C++ let an exception thrown in a generated entry point propagate into
+the host, where a C caller cannot catch it. From
+[#159](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/159):
+
+- `strategy_create`, `run_backtest`, `run_backtest_full`,
+  `strategy_set_input`, `strategy_set_override`,
+  `strategy_set_magnifier_volume_weighted`, `strategy_free` and `report_free`
+  catch every exception. `strategy_create` then returns NULL; `run_backtest`
+  and `run_backtest_full` zero the report and record `run_backtest: <message>`
+  (or `run_backtest_full: …`) as the error `strategy_get_last_error` returns.
+- A legacy setter that throws, such as
+  `strategy_set_override(s, "pyramiding", "abc")`, fails the strategy for good.
+  `strategy_get_last_error` returns `strategy_set_override: <message>`;
+  `run_backtest` and `run_backtest_full` return an empty report;
+  `run_backtest_full_checked`, the checked setters and
+  `strategy_get_effective_settings` return `PF_SETTINGS_RUN_FAILED` with that
+  message; `strategy_stream_begin` returns -1 and `strategy_last_run_status`
+  1 (not completed). A call that clears the last error, such as feed
+  configuration, does not clear the failure: the next run reports it again.
+  Free the strategy and create a new one. A stream already running keeps the
+  settings it began with. A legacy setter that does not throw behaves as
+  before.
+- With engine `v1.1.0`, `strategy_stream_begin` also fails with the message
+  and status 1 when preparing the script throws for any other reason; a batch
+  run keeps 1.0.1's empty report and completed status for such a failure
+  ([pineforge-engine#317](https://github.com/pineforge-4pass/pineforge-engine/pull/317)).
+
+### Enum input defaults
+
+From [#159](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/159):
+
+- A value that came out silently wrong: an `input.enum` whose default is a
+  variable, as in `defaultSide = Side.long` followed by
+  `input.enum(defaultSide, "Side")`, now defaults to that member. 1.0.1's C++
+  read the variable before the script assigned it, so unless the host set the
+  input, it held the enum's first member for the whole run.
+- `transpile_full()`'s `inputs` and `transpile_json` report that member
+  (`"Side.long"`) as the input's `default`, where 1.0.1 reported `null`.
+- This holds for a top-level variable declared once before the input, never
+  reassigned, and set to a literal member, directly or through another such
+  variable. With any other variable, such as a `var` or one set by an
+  expression (`c ? Side.long : Side.short`), the input reads it as 1.0.1's C++
+  does; `strategy_set_input_checked` refuses such an input as unsupported, and
+  the receipt reports its default as `na`.
+
+### Request discovery
+
+From [#164](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/164):
+
+- `transpile_full()` returns a new key, `requests`: every request site that
+  reads another symbol's feed, so a host can fetch the bars a run needs before
+  it starts it. Each entry gives the request's `line` and `fn`, its symbol
+  (`literal`, `input` with its override key and default, `computed` with its
+  value at the inputs' defaults where literals and inputs compute it, or
+  `unresolvable`), its timeframe (`literal` in the engine's feed spelling,
+  `chart`, `input` or `computed`), `lookahead`, `gaps` and
+  `ignore_invalid_symbol`. A request lowered to `na` (its value reaches only
+  plots and alerts) is not listed. See the
+  [public contract](docs/PUBLIC_CONTRACT.md#request-discovery).
+- `gate/glue.py`'s `transpile_json` success envelope carries the same list
+  under `requests`.
+- The input manifest marks each `input.symbol` entry with `"kind": "symbol"`;
+  its `title`, `type` and `default` are unchanged.
+
+### Documentation
+
+- The README's parity scoreboard renders from the public facts tokens of
+  [`pineforge-release`](https://github.com/pineforge-4pass/pineforge-release),
+  and a release's grades are stated apart from the scoreboard of `main`
+  ([#160](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/160));
+  no fact marker starts a line, so GitHub renders each sentence in its
+  paragraph ([#162](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/162)).
+  Release 1.1.0 is graded on registry baseline
+  `pineforge-parity-baseline-20261004-engine-7b596622`: 7,951 excellent and
+  38 strong of 7,989 graded probes, with engine 7b596622, which v1.1.0 equals
+  in behaviour: v1.1.0 adds a performance fix that its merge gate shows
+  changes no trade or report. This repository was at c5d97ee, whose emitted
+  C++ is codegen 1.1.0's.
+- `docs/PUBLIC_CONTRACT.md` describes the checked settings functions and the
+  exception handling
+  ([#159](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/159))
+  and request discovery
+  ([#164](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/164)).
+
+## 1.0.1 — 2026-10-02
+
+A patch release of translation fixes. It covers the changes merged to `main`
+since 1.0.0:
+[#156](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/156) and
+[#157](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/157)
+change the translation, and
+[#154](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/154) and
+[#155](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/155)
+the documentation. Codegen `1.0.1` supports only engine `v1.0.1`. Engine
+`v1.0.1` changes only documentation since `v1.0.0`, so the pair keeps C ABI
+version 4 and the script ABI epoch `engine_script_run_v19`.
+
+### Compatibility and migration
+
+- Regenerate C++ with 1.0.1 and relink it against engine `v1.0.1`'s headers
+  and `libpineforge.a`. A pair change requires it, even though the C ABI
+  number is unchanged.
+- The Python and JSON contract is unchanged: `transpile()`,
+  `transpile_full()` and `gate/glue.py`'s `transpile_json` keep their
+  arguments, result keys and envelopes. No report key changes: the engine's
+  JSON report keeps the keys it had with 1.0.0, `metrics.equity.sharpe_tv`
+  and `sortino_tv` included.
+- The engine's 325 public corpus sources and this repository's 277 gate
+  fixtures transpile to the same C++ as with 1.0.0, byte for byte (the 13
+  fixtures the gate expects to be refused are refused with the same message),
+  and so do the 1,384 real-world strategy sources the two pull requests
+  measured, transpiled in fresh processes.
+- Some scripts that 1.0.0 transpiled are refused now, each with the code
+  TradingView's compiler refuses it with. Among them are an array's history
+  used as an operand or as a value (`a[1] + 1`, `c.push(a[1])`: CE10123),
+  which 1.0.0 read, with a warning, as an element of the current array, and
+  a method straight after a history read (`m[1].get(0, 0)`: CE10011), which
+  is written `(m[1]).get(0, 0)`. "Refused at compile time" below lists them
+  all.
+
+### History of user-defined objects and drawings
+
+1.0.0 emitted C++ that did not compile for the history of an object: it
+declared a variable of a user-defined type or a drawing type whose history
+was read `Series<double>`
+([#156](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/156)).
+
+- `obj[k]` is the reference the variable held k bars back, `na` before the
+  first, and `(obj[k]).field` reads that object as it is now, as on
+  TradingView, for boxes, lines and labels too. This holds for globals, `var`
+  objects, block and function locals, function parameters and method
+  receivers, and a drawing parameter's or receiver's history takes its
+  built-in methods (`(this[1]).get_top()`).
+- In a function, a method and an `if` block the history counts the executions
+  of the scope. At a call site that skips bars, a function's object
+  parameter keeps one slot per chart bar, as TradingView does; a typed
+  method's receiver does not yet (see "Not covered" below).
+- A temporary drawing passed to a drawing parameter compiles: a history read,
+  a new drawing or chart point, or a call's result.
+- The history of an expression whose value is an object (`o.inner[1]`,
+  `f()[1]`, `(c ? a : b)[1]`) is the reference it produced at its previous
+  evaluation. Below a lazy edge, such as a `?:` arm, a read that is safe to
+  evaluate (a pure or constructor call over pure arguments, a ternary over
+  names, a named object's field) is kept on every bar, as TradingView keeps
+  it.
+- `==` / `!=` compare two lines or two labels by identity, `na` included.
+
+### History of arrays and matrices
+
+1.0.0 emitted C++ that did not compile for the history of an array or a
+matrix, such as `(a[1]).size()`, `array.size(a[1])` and `(m[1]).get(0, 0)`
+([#157](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/157)).
+
+- `a[k]` of an array or matrix variable, top-level or a block's local, is a
+  read-only copy of the collection as the variable left it at the end of its
+  scope's execution k executions back: the bar k bars back for a top-level
+  variable, the block's previous run for a block's local. A built-in reads
+  it, `na()` tests it, a variable or a function argument can hold it, and
+  `matrix.copy(m[1])` has the variable's element type. A `for...in` loop over
+  `a[1]` iterates the array the variable holds now, as on TradingView.
+- Two sibling blocks that declare the same name keep a history each.
+- A change to the copy, to a slice of it, or through a variable or parameter
+  bound to it stops the run with TradingView's runtime error RE10051. A method
+  on it before the variable has a history stops the run with RE10052 for an
+  array and RE10053 for a matrix.
+
+### Int values in float fields
+
+From [#157](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/157):
+
+- `Cell.new(v = bar_index)`, a non-constant int given to a `float` field of a
+  user-defined type, compiles: the int converts to a double and an int `na`
+  to `na`. 1.0.0 narrowed it in a braced initializer, which did not compile.
+- A value that came out silently wrong: `c.v := iv`, an int assigned to a
+  `float` field, stored an int `na` as -2147483648; it now stores `na`, as
+  TradingView does. On the `uassign_float` tape 112 of 336 exits differed
+  before.
+- A bool given to a `float` field converts to 1 or 0 and is never `na`.
+  TradingView refuses a bool there (CE10123 in a constructor, CE10173 in an
+  assignment).
+
+### Refused at compile time
+
+A located `CompileError` now refuses, with TradingView's error code, what
+TradingView's compiler refuses
+([#156](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/156),
+[#157](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/157)):
+
+- a field or method straight after the history operator: `c[1].v` (CE10011),
+  `b[1].get_top()` (CE10010), `a[1].size()` (CE10011). The parenthesized
+  `(c[1]).v` is the valid spelling;
+- the history of a field: a value field (`c.v[1]`, `(c.v)[1]`) and an
+  object's array, matrix or map field (`h.xs[1]`, `(h.xs)[1]`), CE10290;
+- `==` / `!=` of references other than lines and labels (CE10123), and of a
+  reference with `na` (CE10187);
+- an array's history where a number, a condition, a string or an element is
+  expected: an operator's operand, `nz`, `math.*`, a value slot of an array
+  function (`c.push(a[1])`, `array.new<float>(2, a[1])`), `log.*`'s message,
+  `label.new`'s text and `str.tostring` of a color array (CE10123); a scalar
+  variable or field (CE10173); an `if` or `while` condition (CE10101);
+  `array.from`, and `str.format` of a color array (CE10122); a bare statement
+  at the top level (CE10009).
+
+Refused by name, where TradingView compiles the script; none of these
+compiled under 1.0.0:
+
+- the history of an object or a drawing inside a `request.security`
+  expression (TradingView reads the requested timeframe's objects, which
+  PineForge does not keep), and the history of a `chart.point` variable whose
+  fields the script changes (PineForge holds a point as a value)
+  ([#156](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/156));
+- an array or matrix history read whose earlier lowering did not compile,
+  but for the two gaps below
+  ([#157](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/157)).
+
+### Not covered
+
+- A typed method's receiver at a call site that skips bars counts calls,
+  where TradingView keeps one slot per chart bar: from the third call on,
+  `this[2]` reads three bars further back
+  ([#156](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/156)).
+- The history of a function's array or matrix parameter or local, of a call's
+  result and of a selection is not kept (TradingView keeps one per call). Such
+  a read keeps 1.0.0's lowering where that compiled, and is refused otherwise
+  ([#157](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/157)).
+- Two kinds of history read keep the C++ they had, which does not compile: an
+  element function's value of a string array's history where the earlier
+  lowering is kept (in a function, a method, a loop or a block `var`), such
+  as `f() => str.length(array.first(s[1]))`; and the history of a variable or
+  a call that the analyzer does not type as an array or a matrix (a method's
+  or `matrix.row`'s new array, a selection of arrays, a tuple's element, an
+  array of drawings)
+  ([#157](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/157)).
+- PineForge holds no `na` array: a variable bound to a history before the
+  variable has one holds an empty array where TradingView's is `na`, and one
+  the script also tests with `na()` is refused
+  ([#157](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/157)).
+- As in 1.0.0, these do not compile: an int from `matrix.rows()`,
+  `columns()`, `elements_count()` or `strategy.wintrades` given to a `float`
+  field; `matrix.sum(m1, m2)` and other matrix results used without a
+  declared type; a method called on an operator expression
+  (`(close * 2).m()`). `str.tostring` of an array is not lowered.
+
+### Documentation
+
+- The README, the changelog and the docs describe the 1.0.0 release
+  ([#154](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/154)),
+  and the README calls no version the latest
+  ([#155](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/155)).
+  PyPI shows each release's README as its description, so 1.0.1's PyPI page
+  shows the README of the `v1.0.1` tag; 1.0.0's keeps the one it was uploaded
+  with.
+
+## 1.0.0 — 2026-09-30
+
+This is the 1.0 release note. It covers the changes merged to `main`
+since 0.10.4 (2026-09-06), through
+[#152](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/152);
+[#153](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/153)
+then updated the documentation. Codegen `1.0.0` supports only engine
+`v1.0.0`; `1.0.0-rc.1` supports only engine `v1.0.0-rc.1`. The notes of
+0.10.4 and earlier releases are on the
+[GitHub releases page](https://github.com/pineforge-4pass/pineforge-codegen-oss/releases).
+
+### Compatibility and execution
+
+- Generated strategies use the engine's `PineStrategyHost` source layer and
+  explicitly attach Pine execution policies and cap compatibility
+  ([#127](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/127),
+  [#128](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/128),
+  [#129](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/129)).
+  Regenerate C++ and relink libraries for the exact engine pair.
+- Reused strategy handles reset persistent generated state before a new run
+  ([#126](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/126)).
+  Price-less `strategy.exit` follows the bracket-cancel command and the
+  first-tick predicate uses its accessor
+  ([#130](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/130)).
+- A `strategy()` that omits `initial_capital`, `default_qty_type` or
+  `default_qty_value` gets TradingView's Pine v6 defaults (100,000,
+  `strategy.percent_of_equity`, 100); before, the engine's own defaults
+  applied (1,000,000 and 1 contract)
+  ([#147](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/147)).
+  Such a script sizes its orders differently and can book different trades;
+  declare the arguments to keep the old sizing.
+- `time()` / `time_close()` with a nonzero `bars_back` or
+  `timeframe_bars_back` read another bar's time through the engine host's
+  `pine_time_offset`, which the paired engine provides
+  ([#152](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/152)).
+
+### Pine translation and diagnostics
+
+- Replace Python expression execution in constant folding with bounded
+  evaluation ([#125](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/125)).
+  Preserve `na` when double-valued expressions enter integer slots
+  ([#131](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/131)).
+- Inline `input.*()` TA lengths use the same reset and override path as bound
+  inputs ([#133](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/133)).
+  `ta.change` receives its lookback in `compute()`, and input titles are
+  escaped consistently
+  ([#134](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/134)).
+- Input overrides reach precalculated TA sites; `ta.valuewhen`, VWAP anchors,
+  input keys, and Pine string escapes follow the validated spellings
+  ([#135](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/135)).
+  TA arguments are routed by signature; multiline strings, nested input keys,
+  generic `input()` lengths, and formatted `log.*` calls are covered
+  ([#136](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/136)).
+- Bare `ta.tr`, located parser errors, TradingView numeric text,
+  `str.format(formatString=...)`, string-safe trace pragmas, and the native
+  floating-point contraction flag are pinned by tests
+  ([#138](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/138)).
+  The paired TA1 engine handles ALMA `floor`, KC `useTrueRange`, explicit
+  VWAP anchors, and pivot-level anchors/developing values
+  ([#139](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/139)).
+- `na` follows Pine's rules wherever the generated C++ converts a value: it
+  is false in `if`, `?:`, `and`/`or` and boolean parameters, an integer
+  conversion of `na` stays `na`, and stored booleans and dynamic series
+  indices keep it. Keltner Channel middle bands are `na` until their length
+  is warm, as on TradingView. Standalone `ta.ema` warmup, collection history
+  and a nullable `str.repeat` result, which the engine cannot yet represent
+  exactly, now warn
+  ([#140](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/140)).
+- An inverted `array.fill` range leaves the array unchanged and an inverted
+  `array.slice` raises TradingView's runtime error, as on TradingView; every
+  `array.slice` warns that PineForge copies the slice where TradingView
+  aliases it. `request.security` resolves a chart-symbol name by lexical
+  scope, so a function-local rebind no longer blocks an unrelated global
+  ([#140](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/140)).
+  A `?:` symbol that can select another symbol warned there; see the next
+  section for what it does since #148.
+
+### Libraries and requests for outside data
+
+- Pine library imports are inlined at transpile time: pass the sources as
+  `transpile(..., libraries={"user/name/version": source})`, or let the
+  script's own requests manifest pin them (`$PINEFORGE_PINE_LIBRARIES` with
+  `$PINEFORGE_REQUESTS_ROOT`). Only what the script reaches is inlined, and a
+  v5 library is lowered by v5's rules or refused naming the rule it would
+  need ([#148](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/148)).
+  An import whose alias is `ta`, `math` or `str` and that names only that
+  namespace's built-ins is a no-op
+  ([#146](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/146)).
+  Any other import without a source is still refused.
+- A `request.security` of another symbol whose value can reach a trade reads
+  the feed a requests manifest pins for that symbol, and stops the run where
+  its value is read when none is installed; it never reads the chart's bars in
+  its place. A `?:` symbol that
+  can select another symbol and whose value can reach a trade registers the
+  symbol the run computes
+  ([#148](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/148)).
+- `request.financial`, `request.earnings`, `request.dividends` and
+  `request.splits` read the per-bar series a requests manifest records, and a
+  `request.security` whose expression is `request.footprint(ticks, va)` reads
+  the pinned feed's delta column
+  ([#148](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/148)).
+  Without that data, a request whose value reaches only plots, alerts, tables
+  or logs lowers to `na` with a warning, and one that can reach a trade stops
+  the run where its value is read
+  ([#146](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/146)).
+- A `request.security` symbol, timeframe or payload parameter that reaches the
+  request through helper functions resolves on every call path, one context
+  per value
+  ([#146](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/146),
+  [#148](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/148)).
+  Payloads accept helpers with mixed tuples, multi-statement bodies and `var`
+  state ([#144](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/144)),
+  read `input.source` values and `hl2`-family history on the requested bars,
+  register a computed lower timeframe with its first-bar value, keep epochs in
+  64 bits ([#146](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/146)),
+  and run helper `for` / `while` loops and a global's history on the requested
+  bars ([#152](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/152)).
+
+### Sessions
+
+- `session.ismarket`, `session.ispremarket` and `session.ispostmarket` read the
+  engine's session calendar and in-session facts, and `session.isfirstbar` /
+  `islastbar` and their `_regular` forms read the engine's session-day members
+  ([#142](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/142),
+  [#145](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/145),
+  [#150](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/150)).
+  Inside a `request.security` payload they keep time-of-day predicates and
+  warn. `session.<flag>[k]` reads the flag's history
+  ([#144](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/144)).
+
+### Values that came out silently wrong
+
+- Pine's `int` is 64-bit: constant arithmetic such as `400 * 7200000` folds in
+  64 bits, and an integer sum or product whose operands' known bounds can
+  leave the 32-bit range (`days * 86400000`), or a product that `%` or `/`
+  reads, is computed in 64 bits
+  ([#149](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/149),
+  [#151](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/151),
+  [#152](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/152)).
+- Inputs are read before `var` initializers
+  ([#144](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/144)),
+  and a `var` read with history initializes at its declaration
+  ([#149](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/149)).
+- `fixnan` and 17 other built-in argument slots evaluate their argument once, a
+  function returns its last statement's value, and a script variable read
+  with history inside a function reads that call site's history
+  ([#146](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/146)).
+  An `if` without `else` that runs no arm is `na`
+  ([#148](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/148)).
+- A deleted or collected drawing reads as `na`, and drawings are collected
+  as TradingView collects them
+  ([#146](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/146)).
+- `color.new` / `color.rgb` bind a keyword transparency like a positional one
+  ([#151](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/151)),
+  and a fractional input or series transparency rounds to the nearest alpha
+  byte as TradingView's does, where it was truncated
+  ([#150](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/150)).
+  A fractional constant `color.new` transparency, which TradingView
+  truncates, now rounds too: a known divergence (10.5 reads back 11 where
+  TradingView reads 10).
+- A function whose untyped parameter receives different types gets one body
+  per call site
+  ([#151](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/151)).
+- A binary operator evaluates its left operand first when the other operand
+  can observe its effect
+  ([#147](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/147)).
+
+### Other translation changes
+
+- A `ta.*` length fixed for the run builds the constant-length indicator on
+  its first execution, and a series length of `ta.highest`, `ta.lowest`,
+  `ta.highestbars` or `ta.lowestbars` re-windows every call, and
+  `ta.supertrend` takes a series factor or ATR length and reads the values of
+  its first execution, as TradingView does; a series length of any other
+  `ta.*` stays refused
+  ([#144](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/144)).
+- A `switch` arm written on its `=>` line may be a comma list of statements,
+  library overloads that differ by qualifier bind as TradingView binds them, a
+  generic `input()` takes its default's type, and `syminfo.timezone` spells a
+  UTC exchange zone `Etc/UTC`
+  ([#152](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/152)).
+- A script that declares `use_bar_magnifier = true` exports
+  `strategy_declares_bar_magnifier()` to the host, and `syminfo.mincontract`
+  reads the symbol fact the run declares
+  ([#146](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/146)).
+
+### Limits and generated names
+
+- Untrusted source that would crash or hang the transpiler raises a located
+  `CompileError`: source over 5 MiB (TradingView's 5MB compilation request),
+  nesting over 512 levels, or a transpilation over 120 seconds (TradingView's
+  compile limit). There is no statement-count limit. A 500-link `?:` chain, a
+  500-branch `else if` ladder and a 2,000-element `array.from` transpile and
+  compile; deeply nested calls no longer take exponential time.
+  `transpile()` raises Python's recursion limit to 20,480 frames when it is
+  lower. Numeric literals outside the C++ range raise a located error
+  ([#140](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/140)).
+- A Pine name that is a C++17/C++20 keyword, a standard macro or an engine
+  name (for example `namespace`, `NULL` or `Box`) compiles: the generated C++
+  spells it `pf_safe_<name>`, for variables, parameters, types, fields and
+  tuple or loop bindings alike
+  ([#140](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/140)).
+  A script name that equals a host member the generated class reads is
+  escaped too
+  ([#144](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/144)).
+
+### Packaging and documentation
+
+- Update the direct build-tool `tar` dependency past the reported advisories
+  and require a high-severity npm audit in release and publish gates
+  ([#140](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/140)).
+- Limit the Python source archive to package code and release documents so a
+  VCS-free RC build cannot include installed Node dependencies or generated
+  gate payloads
+  ([#140](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/140)).
+- One `VERSION` value gives every channel its spelling: a prerelease such as
+  `1.0.0-rc.1` ships as PyPI `1.0.0rc1`, on npm dist-tag `next` and as a
+  GitHub prerelease, never as `latest`
+  ([#141](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/141)).
+- Document the supported Python and gate/glue JSON contract, exact engine
+  pairing, contribution checks, and release-note policy. Classify the package
+  as Production/Stable for the 1.0 release
+  ([#140](https://github.com/pineforge-4pass/pineforge-codegen-oss/pull/140)).
+
+## 1.0.0-rc.1 — 2026-09-30
+
+The release candidate for 1.0.0. Its changes since 0.10.4 are the ones listed
+under 1.0.0; 1.0.0 changed only the version after it. It shipped as PyPI
+`1.0.0rc1`, on npm dist-tag `next` and as a GitHub prerelease, and supports
+only engine `v1.0.0-rc.1`.

@@ -1,0 +1,923 @@
+# 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+"""Real Python/browser interfaces for the explicitly bounded NOTE migration."""
+
+import json
+import copy
+import hashlib
+import re
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import pytest
+
+from pineforge_codegen import diagnostics_catalog, transpile_full
+from pineforge_codegen.errors import CompileError, Level
+from pineforge_codegen.errors import Diagnostic, Phase, SourceLocation
+from pineforge_codegen.diagnostic_codes import classify, parse_template, render, render_diagnostic
+from tests._checked_ta_cpp import with_checked_ta
+from tests._legacy_cpp import legacy_tickerid_cpp, without_trade_history_policy
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "diagnostic_notes"
+CASES = json.loads((FIXTURES / "interfaces.json").read_text())["cases"]
+MATH_CASES = json.loads((FIXTURES / "interfaces.json").read_text())["math_keyword_cases"]
+DELTA = json.loads((FIXTURES / "delta.json").read_text())
+NOTE_CODES = set(DELTA["severity_changes"])
+TEXT_DELTAS = {
+    **DELTA["text_changes"],
+    "PF-W2001": {
+        "message": (
+            "Untyped parameter ''{param}'' of callable ''{callee}'' receives {shared} "
+            "and {incoming} at its written calls; a copy per call path would exceed "
+            "{max_family_variants} copies and four per written call, so the calls share "
+            "one body. When calls mix only int and float, PineForge converts int arguments "
+            "to float. Other mixtures keep the type of the first call. Declare the "
+            "parameter type to choose it."
+        ),
+        "explanation": (
+            "The copy limit makes calls share one parameter type. If the arguments are "
+            "all int or float and any is float, the parameter takes float. Other "
+            "combinations keep the first argument type."
+        ),
+    },
+}
+EMA_SEED_TEXT_DELTA = TEXT_DELTAS["PF-W1505"]
+BEFORE = json.loads((FIXTURES / "catalog.before.json").read_text())["codes"]
+PRODUCT_BEFORE = json.loads((FIXTURES / "product.before.json").read_text())
+CATALOG_ENTRY_ADDITIONS = {
+    # Expectation corrected for #560: PF-E5100 covers declarations with only void arms.
+    "PF-E5100": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "This {kind} returns no value, so it cannot initialize a variable.",
+        "hint": "Give every branch a value, or use the selection as a statement.",
+        "explanation": (
+            "TradingView refuses a variable declaration initialized by an if or switch "
+            "whose present arms all return nothing (CE10098)."
+        ),
+        "args": {"kind": {"kind": "vocab", "values": ["if", "switch"]}},
+        "user_message": "This {kind} must return a value to initialize a variable.",
+    },
+    # Expectation corrected for #561: PF-E5101 covers reassignments with only void arms.
+    "PF-E5101": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "This {kind} returns no value, so it cannot be used in a reassignment.",
+        "hint": "Give every branch a value, or use the selection as a statement.",
+        "explanation": (
+            "TradingView refuses reassignment from an if whose present arms all return "
+            "nothing (CE10173). PineForge applies the same rule to switch."
+        ),
+        "args": {"kind": {"kind": "vocab", "values": ["if", "switch"]}},
+        "user_message": "This {kind} must return a value for reassignment.",
+    },
+    # Expectation corrected for #517: PF-E5102 covers requested selection stores.
+    # Expectation corrected for #538: any value type in a declaration arm or a reassignment's first arm.
+    "PF-E5102": {
+        "severity": "error",
+        "area": "codegen",
+        "message": (
+            "This {kind} returns no assignable value when request.security reads a variable "
+            "written in one of its arms (TradingView {tv_code})."
+        ),
+        "hint": "Move the store to a separate statement outside the assigned selection.",
+        "explanation": (
+            "TradingView treats an assigned if or switch as void when a request reads a variable "
+            "stored in an arm (for a reassignment: a value of any type in its first arm, or a "
+            "string in any arm) and the script reads the assigned variable. It reports CE10098 "
+            "for a declaration and CE10173 for a reassignment."
+        ),
+        "args": {
+            "kind": {"kind": "vocab", "values": ["if", "switch"]},
+            "tv_code": {"kind": "vocab", "values": ["CE10098", "CE10173"]},
+        },
+        "user_message": (
+            "This {kind} writes a variable read by request.security, so its result cannot be assigned."
+        ),
+    },
+    # Expectation corrected for #556: PF-W2013 declares the tuple history fallback.
+    "PF-W2013": {
+        "severity": "warning",
+        "area": "analysis",
+        "message": (
+            "request.security does not replay ''{name}'' because its tuple declaration "
+            "cannot be replayed with history; the request reads the chart history "
+            "instead, so the requested value may differ from TradingView''s."
+        ),
+        "hint": None,
+        "explanation": (
+            "A tuple-declared variable read with history inside a request.security replay "
+            "cannot have its tuple declaration replayed to advance its history, so the "
+            "request reads the chart history instead and the requested value may differ "
+            "from TradingView's."
+        ),
+        "args": {"name": {"kind": "identifier"}},
+        "user_message": (
+            "request.security uses the chart history of ''{name}'' because its tuple "
+            "declaration cannot be replayed with history, so the value may differ "
+            "from TradingView''s."
+        ),
+    },
+    # Reserved builtin-enum identity copied from the stock-generated catalog.
+    "PF-E2093": {
+        "severity": "error",
+        "area": "analysis",
+        "message": "Cannot use {actual} as {expected} for {context}.",
+        "hint": None,
+        "explanation": "A built-in enum retains its nominal Pine type independently of its runtime storage. Assignments, arguments and defaults must use the expected semantic type.",
+        "args": {
+            "actual": {
+                "kind": "identifier",
+            },
+            "expected": {
+                "kind": "identifier",
+            },
+            "context": {
+                "kind": "identifier",
+            },
+        },
+        "user_message": "Cannot use {actual} as {expected} for {context}.",
+    },
+    # Pine v6's order-condition migration has its own stable identity.
+    "PF-E2081": {
+        "severity": "error",
+        "area": "analysis",
+        "message": "{key}: the ''{name}'' argument was removed in Pine v6; place the order conditionally with an if statement around the call",
+        "hint": 'if close > open\n    strategy.entry("L", strategy.long)',
+        "explanation": "Pine v6 removed the when argument from strategy order functions. Put the condition in an if statement around the call instead.",
+        "args": {"key": {"kind": "identifier"}, "name": {"kind": "identifier"}},
+        "user_message": "Pine v6 removed ''{name}'' from {key}; wrap the call in an if statement.",
+    },
+    "PF-E5084": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "TradingView accepts strategy.default_entry_qty(); PineForge does not support it yet: it requires a default-quantity query on the engine strategy host.",
+        "hint": "Use the default quantity of strategy.entry() by omitting qty.",
+        "explanation": "The generated strategy host does not expose the quantity calculation previously emitted as calc_qty. A host query is needed to implement default_entry_qty; omit qty on strategy.entry to use the engine's default sizing.",
+        "args": {},
+        "user_message": "The engine strategy host needs a query for the default entry quantity.",
+    },
+    "PF-E5085": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "polyline.all requires an engine polyline handle and live drawing arena.",
+        "hint": None,
+        "explanation": "The paired engine has no Polyline handle or DrawingArena<PolylineRec>. A live polyline collection cannot be represented by a numeric placeholder.",
+        "args": {},
+        "user_message": "The engine needs a polyline handle and live drawing arena.",
+    },
+    "PF-E5086": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "Drawing collection ''{kind}.all'' only supports direct size(), first(), last() and get() reads.",
+        "hint": None,
+        "explanation": "Drawing collections are read-only views of live handles. Only direct reads are lowered; aliases, mutations and other uses are refused instead of exposing a stale mutable copy.",
+        "args": {"kind": {"kind": "identifier"}},
+        "user_message": "Use direct size(), first(), last() or get() reads on ''{kind}.all''.",
+    },
+    "PF-E5091": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "Unsupported TA constructor length ''{a}'' for ta.{func_name}: it is neither a compile-time constant nor derived from an input, so PineForge cannot size the indicator buffer. TradingView accepts a series length for ta.{func_name}(); PineForge does not support it yet.",
+        "hint": "Use a literal, an input.*() value, or arithmetic over those for TA constructor arguments.",
+        "explanation": "A TA indicator's length is neither a constant nor derived from an input, so PineForge cannot size its buffer. TradingView compiles a series length for this function, so this is a limit of PineForge, not an error in the script; use a literal, an input or arithmetic on those.",
+        "args": {"a": {"kind": "identifier"}, "func_name": {"kind": "identifier"}},
+        "user_message": "PineForge cannot size ta.{func_name} from a series length, which TradingView accepts.",
+    },
+    "PF-E5092": {
+        "severity": "error",
+        "area": "codegen",
+        "message": "Unsupported TA constructor length ''{a}'' for ta.{func_name}: it is neither a compile-time constant nor derived from an input, so PineForge cannot size the indicator buffer. TradingView accepts a series length for ta.{func_name}(); PineForge does not support it yet.",
+        "hint": "Use a literal, an input.*() value, or arithmetic over those for TA lengths.",
+        "explanation": "A TA indicator's length is not a literal and not derived from an input, so PineForge cannot size its buffer. TradingView compiles a series length for this function, so this is a limit of PineForge, not an error in the script; use a literal, an input or arithmetic on those.",
+        "args": {"a": {"kind": "identifier"}, "func_name": {"kind": "identifier"}},
+        "user_message": "PineForge cannot size ta.{func_name} from a series length, which TradingView accepts.",
+    },
+}
+# Codes added after this snapshot: the continuation and indentation errors
+# (PF-E0038, PF-E0039), the trailing comma and mixed indentation errors
+# (PF-E0040 to PF-E0042), the import refusals with a hint (PF-E2040,
+# PF-E2041), the bool-cannot-be-na errors (PF-E2042 to PF-E2044), the
+# int/float and numeric-condition errors (PF-E2045, PF-E2046), the source
+# syntax errors (PF-E0043 to PF-E0045), the string literal that is not
+# valid Unicode (PF-E0046), the string
+# source of nz and fixnan (PF-E2047), the operator errors (PF-E2048 to
+# PF-E2052), the function definition scope errors (PF-E2053 to PF-E2060), the
+# untyped na declaration error (PF-E2061), the bool and type mismatch errors
+# (PF-E2066 to PF-E2079), the parameter qualifier and variadic keyword errors
+# (PF-E2080, PF-E2082), the type field default error (PF-E2087), the
+# strategy.default_entry_qty price type errors
+# (PF-E2083 to PF-E2086) and the strategy() declaration errors (PF-E5080 to
+# PF-E5082), the missing value lowering error (PF-E5083) and the requested
+# selection errors (PF-E3102 to PF-E3105 and PF-E3110), including an unmeasured empty
+# requested-timeframe arm, the two math keyword refusals (PF-E5089, PF-E5090),
+# the max_bars_back refusal (PF-E5093) and the capacity option errors
+# (PF-E5094, PF-E5095, PF-E5097, PF-E5098).
+CATALOG_ADDITIONS = {"PF-E0038", "PF-E0039", "PF-E0040", "PF-E0041", "PF-E0042",
+                     "PF-E2040", "PF-E2041", "PF-E2042", "PF-E2043", "PF-E2044",
+                     "PF-E2045", "PF-E2046", "PF-E2047", "PF-E2048", "PF-E2049",
+                     "PF-E2050", "PF-E2051", "PF-E2052", "PF-E2053", "PF-E2054",
+                     "PF-E2055", "PF-E2056", "PF-E2057", "PF-E2058", "PF-E2059",
+                     "PF-E2060", "PF-E2061", "PF-E2062", "PF-E2063", "PF-E2064",
+                     "PF-E2065", "PF-E0043", "PF-E0044", "PF-E0045",
+                     "PF-E0046",  # A string literal that is not valid Unicode.
+                     "PF-E2066", "PF-E2067", "PF-E2068", "PF-E2069",
+                     "PF-E2070", "PF-E2071", "PF-E2072", "PF-E2073",
+                     "PF-E2074",  # Positional arguments after keyword arguments.
+                     "PF-E2075",  # A name read where its declaration is not visible.
+                     "PF-E2076", "PF-E2077", "PF-E2078",
+                     "PF-E2079",  # A float step against a loop counter with int start evidence.
+                     "PF-E2080",  # An argument qualifier exceeds its parameter's contract.
+                     "PF-E2082",  # Keyword elements in array.from.
+                     "PF-E2083", "PF-E2084", "PF-E2085", "PF-E2086",  # A non-numeric strategy.default_entry_qty price.
+                     "PF-E2087",  # A type field default contains a call or authored variable.
+                     "PF-E2088", "PF-E2089", "PF-E2090", "PF-E2091", "PF-E2092",  # Pine v6 forms that TradingView refuses and PineForge translated.
+                     "PF-E2094",  # A single trailing level in strategy.exit (TradingView CE10042).
+                     "PF-E2097",  # A global-scope-only built-in called in local scope.
+                     "PF-E2098",  # A negative literal strategy.entry qty (TradingView CE10039).
+                     "PF-E2099",  # A negative literal strategy.risk.max_position_size contracts (TradingView CE10039).
+                     "PF-E2100",  # TradingView CE10042.
+                     "PF-E3102", "PF-E3103", "PF-E3104", "PF-E3105", "PF-E3110",
+                     "PF-E3111",
+                     "PF-E3106", "PF-E3107",  # A requested TA argument whose variable another line writes.
+                     "PF-E5093",  # max_bars_back(): num must resolve to a positive compile-time integer.
+                     "PF-E5094",  # A capacity option must be an integer of at least its minimum, or None.
+                     "PF-E5095",  # A constant history offset cannot fit history_capacity.
+                     "PF-E5096",  # A string input's variable default cannot be resolved to one constant string.
+                     "PF-E5097",  # history_capacity is outside the native Series constructor's range.
+                     "PF-E5098",  # drawing_capacity is outside the native int64 limit argument's range.
+                     "PF-E5103",  # Constant strategy slippage outside [0, 1000000] (TradingView CE10041).
+                     "PF-E5104",  # Negative constant strategy margin (TradingView CE10039).
+                     "PF-E5105",  # An undeclared identifier includes its namespace.
+                     "PF-E5106",  # The object has no field with this name.
+                     "PF-E5107",  # A function call omits a required parameter.
+                     "PF-E5108",  # The named function does not exist.
+                     "PF-E5109",  # An array store needs 64 bits but its elements hold 32.
+                     "PF-E5080", "PF-E5081", "PF-E5082", "PF-E5083", "PF-W1553",
+                     "PF-W1554",  # strategy() calc_on_every_history_tick = true is not emulated.
+                     } | set(CATALOG_ENTRY_ADDITIONS)
+CATALOG_ADDITIONS.update(DELTA.get("added_codes", ()))
+CATALOG_ADDITIONS |= set(DELTA["catalog_additions"])
+# The support checker warns, inside a switch arm, what it refuses elsewhere:
+# PF-W1nnn is PF-E1nnn there. Read off the live catalog, so a twin added later
+# is covered by the sentence tests below without an edit here.
+TWINS = sorted("PF-W" + code[4:] for code in diagnostics_catalog()["codes"] if code.startswith("PF-E1"))
+
+# The lookahead migration changes presentation for two existing identities.
+# Keep both historical files intact and verify each old and new field exactly.
+LOOKAHEAD_MIGRATION = {
+    "PF-E1085": {
+        "hint": (
+            "Codegen only recognizes the barmerge.lookahead_* literal; other values are silently treated as lookahead_off.",
+            "Use barmerge.lookahead_* constants selected by values fixed before the first bar."),
+        "explanation": (
+            "The lookahead argument of request.security must be written literally as barmerge.lookahead_on or barmerge.lookahead_off, the only forms PineForge reads.",
+            "request.security accepts barmerge.lookahead_on or barmerge.lookahead_off directly or through immutable simple or input-selected values fixed before the first bar; series-dependent or mutable selections are unsupported."),
+        "user_message": (
+            "request.security lookahead requires barmerge.lookahead_on or barmerge.lookahead_off "
+            "selected by immutable simple or input values fixed before the first bar."),
+    },
+    "PF-W1085": {
+        "hint": (
+            "Codegen only recognizes the barmerge.lookahead_* literal; other values are silently treated as lookahead_off.",
+            "Use barmerge.lookahead_* constants selected by values fixed before the first bar."),
+        "explanation": (
+            "The lookahead argument of request.security must be written literally as barmerge.lookahead_on or barmerge.lookahead_off, the only forms PineForge reads; inside a switch arm PineForge warns instead and keeps the arm's lowering.",
+            "request.security accepts barmerge.lookahead_on or barmerge.lookahead_off directly or through immutable simple or input-selected values fixed before the first bar; inside a switch arm PineForge warns instead and keeps the arm's lowering."),
+        "user_message": (
+            "request.security lookahead needs an immutable simple or input-selected enum. "
+            "In a switch arm PineForge only warns and keeps the arm''s lowering."),
+    },
+}
+
+# Allow only the exact corrected hint when comparing with the historical catalog.
+HINT_CORRECTIONS = {
+    "PF-W1544": (
+        "PineForge replays the values TradingView returned on the chart''s own bars "
+        "(chart_open_ms,value). If the recording has no value for a bar, "
+        "the request returns na for that bar."
+    ),
+}
+
+
+def _assert_catalog_delta(catalog):
+    assert set(catalog) == set(BEFORE) | CATALOG_ADDITIONS
+    for code, expected in CATALOG_ENTRY_ADDITIONS.items():
+        assert catalog[code] == expected, code
+    assert set(DELTA["catalog_additions"]) == {"PF-E5088", "PF-E5089", "PF-E5090"}
+    expected_additions = dict(DELTA["catalog_additions"])
+    # Expectation corrected for #560: PF-E5088's explanation names PF-E5100.
+    expected_additions["PF-E5088"] = {
+        **expected_additions["PF-E5088"],
+        "explanation": (
+            "TradingView refuses a consumed if or switch with a value arm and a "
+            "terminal void arm (CE10235). Only present arms count. PF-E5100 covers "
+            "variable declarations whose present arms all return nothing (CE10098)."
+        ),
+    }
+    assert {code: catalog[code] for code in expected_additions} == expected_additions
+    changed = set()
+    for code, old in BEFORE.items():
+        entry = dict(catalog[code])
+        template = entry.pop("user_message")
+        assert isinstance(template, str) and template.strip() == template
+        assert template.endswith(".") and "\n" not in template
+        assert len(template) <= 180
+        parts = parse_template(template)
+        names = {p[0] for p in parts if isinstance(p, tuple)}
+        assert names <= set(old["args"]), code
+        assert any(isinstance(p, str) and p.strip(" .") for p in parts), code
+        if entry["severity"] != old["severity"]:
+            changed.add(code)
+            expected = DELTA["severity_changes"][code]
+            assert (old["severity"], entry["severity"]) == (expected["before"], expected["after"])
+            assert template == expected["user_message"]
+            entry["severity"] = old["severity"]
+        if code in LOOKAHEAD_MIGRATION:
+            migration = LOOKAHEAD_MIGRATION[code]
+            assert template == migration["user_message"], code
+            for field in ("hint", "explanation"):
+                before, after = migration[field]
+                assert old[field] == before, (code, field)
+                assert entry[field] == after, (code, field)
+                entry[field] = before
+        for field, expected in TEXT_DELTAS.get(code, {}).items():
+            assert entry[field] == expected, (code, field)
+            entry[field] = old[field]
+        if code in HINT_CORRECTIONS:
+            assert entry["hint"] == HINT_CORRECTIONS[code], code
+            entry["hint"] = old["hint"]
+        assert entry == old, code
+    assert changed == NOTE_CODES
+
+
+def test_exact_catalog_delta_and_legacy_pin():
+    catalog = diagnostics_catalog()["codes"]
+    _assert_catalog_delta(catalog)
+    legacy = json.loads((FIXTURES / "diagnostic_codes_pin.legacy.json").read_text())["codes"]
+    current = json.loads((FIXTURES.parent / "diagnostic_codes_pin.json").read_text())["codes"]
+    assert set(legacy) == set(BEFORE)
+    assert set(current) == set(catalog)
+    assert set(current) - set(legacy) == CATALOG_ADDITIONS
+    assert current["PF-E2093"] == "b2d5cd10ea46245c7a9e31ff15db9db7d8538221d5443c9cc15ba0013a19e93f"
+    assert set(LOOKAHEAD_MIGRATION) == {"PF-E1085", "PF-W1085"}
+    assert {code: set(fields) for code, fields in TEXT_DELTAS.items()} == {
+        "PF-E6067": {"message"},
+        "PF-E6068": {"message"},
+        "PF-E6069": {"message"},
+        "PF-E6072": {"message"},
+        "PF-E6073": {"message"},
+        "PF-E6074": {"message"},
+        "PF-W1500": {"message", "explanation"},
+        "PF-W1505": {"message", "hint", "explanation"},
+        "PF-W1520": {"message", "explanation"},
+        "PF-W1521": {"message", "explanation"},
+        "PF-W1522": {"message", "explanation"},
+        "PF-W1523": {"message", "explanation", "args"},
+        "PF-W2001": {"message", "explanation"},
+        "PF-W5010": {"message", "explanation"},
+    }
+    assert {code for code in legacy if legacy[code] != current[code]} == (
+        NOTE_CODES | set(LOOKAHEAD_MIGRATION) | set(TEXT_DELTAS) | set(HINT_CORRECTIONS))
+    # Historical pins describe the snapshot, including PF-W1505's old text.
+    for code, entry in BEFORE.items():
+        meaning = json.dumps([entry["severity"], entry["message"], entry.get("hint"),
+                              sorted(entry["args"])], ensure_ascii=False)
+        assert hashlib.sha256(meaning.encode()).hexdigest() == legacy[code]
+
+
+def test_catalog_legacy_bytes_only_have_the_declared_delta():
+    path = Path(__file__).resolve().parents[1] / "pineforge_codegen" / "diagnostics_catalog.json"
+    catalog = diagnostics_catalog()["codes"]
+    _assert_catalog_delta(catalog)
+    restored = []
+    for line in path.read_text().splitlines(keepends=True):
+        match = re.match(r'  "(PF-[EW][0-9]{4})": ', line)
+        if match:
+            code = match[1]
+            if code in CATALOG_ADDITIONS:
+                continue
+            field = ', "user_message": ' + json.dumps(catalog[code]["user_message"], ensure_ascii=False)
+            assert line.count(field) == 1
+            line = line.replace(field, "")
+            if code in NOTE_CODES:
+                line = line.replace('"severity": "note"', '"severity": "warning"', 1)
+            if code in LOOKAHEAD_MIGRATION:
+                for name in ("hint", "explanation"):
+                    before, after = LOOKAHEAD_MIGRATION[code][name]
+                    old_field = json.dumps(name) + ": " + json.dumps(before, ensure_ascii=False)
+                    new_field = json.dumps(name) + ": " + json.dumps(after, ensure_ascii=False)
+                    assert line.count(new_field) == 1, (code, name)
+                    line = line.replace(new_field, old_field, 1)
+            for name, after in TEXT_DELTAS.get(code, {}).items():
+                field = f'"{name}": ' + json.dumps(after, ensure_ascii=False)
+                old_field = f'"{name}": ' + json.dumps(BEFORE[code][name], ensure_ascii=False)
+                assert line.count(field) == 1, (code, name)
+                line = line.replace(field, old_field, 1)
+            if code in HINT_CORRECTIONS:
+                field = '"hint": ' + json.dumps(HINT_CORRECTIONS[code], ensure_ascii=False)
+                old_field = '"hint": ' + json.dumps(BEFORE[code]["hint"], ensure_ascii=False)
+                assert line.count(field) == 1, code
+                line = line.replace(field, old_field, 1)
+        restored.append(line)
+    assert "".join(restored).encode() == (FIXTURES / "catalog.before.json").read_bytes()
+
+
+@pytest.mark.parametrize("mutation", ["message", "hint", "explanation", "args", "severity", "user_message"])
+def test_catalog_delta_rejects_malformed_candidate(mutation):
+    bad = copy.deepcopy(diagnostics_catalog()["codes"])
+    # A genuine warning outside the migration is the positive control's subject.
+    entry = bad["PF-W1503"]
+    entry[mutation] = ({"invented": {"kind": "text"}} if mutation == "args"
+                       else "note" if mutation == "severity"
+                       else "An invented {argument}." if mutation == "user_message"
+                       else "changed")
+    with pytest.raises((AssertionError, KeyError)):
+        _assert_catalog_delta(bad)
+
+
+def test_catalog_delta_rejects_unknown_code():
+    catalog = copy.deepcopy(diagnostics_catalog()["codes"])
+    _assert_catalog_delta(catalog)
+    for code, template in (
+        ("PF-E9999", "PF-E2093"),
+        ("PF-W9999", "PF-W1503"),
+    ):
+        assert code not in catalog
+        candidate = copy.deepcopy(catalog)
+        candidate[code] = copy.deepcopy(catalog[template])
+        with pytest.raises(AssertionError):
+            _assert_catalog_delta(candidate)
+
+
+@pytest.mark.parametrize("code", ["PF-E1085", "PF-W1085"])
+@pytest.mark.parametrize("field", [
+    "message", "hint", "explanation", "args", "severity", "area", "user_message",
+])
+def test_lookahead_migration_rejects_undeclared_changes(code, field):
+    bad = copy.deepcopy(diagnostics_catalog()["codes"])
+    bad[code][field] = ({"invented": {"kind": "text"}} if field == "args"
+                        else "note" if field == "severity" else "changed")
+    with pytest.raises((AssertionError, KeyError)):
+        _assert_catalog_delta(bad)
+
+
+@pytest.mark.parametrize("code", ("PF-E5089", "PF-E5090"))
+@pytest.mark.parametrize("mutation", [
+    "message", "hint", "explanation", "args", "severity", "user_message",
+])
+def test_math_catalog_delta_rejects_malformed_candidate(code, mutation):
+    bad = copy.deepcopy(diagnostics_catalog()["codes"])
+    bad[code][mutation] = ({"invented": {"kind": "text"}} if mutation == "args" else "changed")
+    with pytest.raises(AssertionError):
+        _assert_catalog_delta(bad)
+
+
+@pytest.mark.parametrize("field", ["message", "hint", "explanation"])
+def test_catalog_delta_rejects_undeclared_ema_text(field):
+    bad = copy.deepcopy(diagnostics_catalog()["codes"])
+    _assert_catalog_delta(bad)
+    bad["PF-W1505"][field] = "An undeclared EMA text change."
+    with pytest.raises(AssertionError):
+        _assert_catalog_delta(bad)
+
+
+@pytest.mark.parametrize("code", sorted(NOTE_CODES))
+def test_stable_note_identity_uses_declared_severity(code):
+    entry = diagnostics_catalog()["codes"][code]
+    args = {name: (7 if spec["kind"] == "number" else
+                   spec["values"][0] if spec["kind"] == "vocab" else
+                   "台灣 <>& '\" {not_an_argument}") for name, spec in entry["args"].items()}
+    message, hint = render_diagnostic(code, args)
+    # These legacy templates differ only in the argument's name; the existing
+    # text classifier chooses the lower stable code at the specificity tie.
+    expected_code = "PF-W1508" if code == "PF-W1509" else code
+    expected_args = {"name": args["full"]} if code == "PF-W1509" else args
+    assert classify("note", message, hint) == (expected_code, expected_args)
+    assert classify("warning", message, hint)[0] != code
+    assert classify("error", message, hint)[0] != code
+    d = Diagnostic(Level.NOTE, Phase.ANALYZER, SourceLocation("例.pine", 3, 2, 8), message, hint)
+    assert d.code == expected_code and d.args == expected_args
+    assert d.user_message == diagnostics_catalog()["codes"][expected_code]["user_message"]
+    assert render(d.user_message, expected_args)
+
+
+def test_uncatalogued_note_retains_existing_nonfatal_identity():
+    message, hint = "未知 '\" <x> {v}\nmessage", "hint 🐍"
+    diagnostic = Diagnostic(Level.NOTE, Phase.ANALYZER, SourceLocation("x", 1, 1, 2), message, hint)
+    assert diagnostic.code == "PF-W0000"
+    assert diagnostic.level.value == "note"
+    assert diagnostic.args == {"message": message, "hint": hint}
+    entry = diagnostics_catalog()["codes"]["PF-W0000"]
+    assert entry["severity"] == BEFORE["PF-W0000"]["severity"] == "warning"
+    assert diagnostic.user_message == entry["user_message"]
+    assert diagnostic.user_message != "{message}"
+    namespace = {}
+    path = Path(__file__).resolve().parents[1] / "gate" / "glue.py"
+    exec(compile(path.read_text(), str(path), "exec"), namespace)
+    wire = json.loads(json.dumps(namespace["_diagnostic_entries"]([diagnostic])))[0]
+    assert wire["severity"] == "note" and wire["code"] == "PF-W0000"
+    assert wire["message"] == message + " — " + hint
+    assert wire["user_message"] == diagnostic.user_message
+
+
+def test_receiver_compatibility_vectors():
+    """Executable contract examples, not an app implementation or app E2E."""
+    cases = json.loads((FIXTURES / "receiver.json").read_text())["cases"]
+    for case in cases:
+        severity = case["severity"] if case["severity"] in {"error", "warning", "note"} else "warning"
+        assert severity == case["expected_severity"]
+        assert render(case["user_message"], case["args"]) == case["expected_text"]
+
+
+def test_typed_warmup_handoff_keeps_identity_range_units_and_inputs():
+    import runpy
+    types = runpy.run_path(str(FIXTURES / "warmup_consumer.py"))
+    fixture = json.loads((FIXTURES / "warmup_handoff.json").read_text())
+    sites = fixture["sites"]
+    assert {site["context"] for site in sites} == {"chart", "same_symbol_request", "other_symbol_request"}
+    assert {site["length"]["kind"] for site in sites} == {"constant", "input", "unknown"}
+    for site in sites:
+        assert set(site) == types["Site"].__required_keys__
+        assert set(site["source_range"]) == types["SourceRange"].__required_keys__
+        assert site["startup_unit"] == "bars_of_evaluation_context_timeframe"
+        assert site["required_startup_bars"] is None  # no invented convergence threshold
+        assert site["recursive_adequacy"] == "unknown" and site["has_unbounded_state"]
+        diagnostic = {"call_site_id": site["call_site_id"], "source_range": dict(site["source_range"])}
+        assert types["same_site"](diagnostic, site)
+        diagnostic["source_range"]["end_col"] += 1
+        assert not types["same_site"](diagnostic, site)
+        assert not types["same_site"]({"message": "This EMA may need more earlier bars to initialize."}, site)
+    input_site = next(site for site in sites if site["length"]["kind"] == "input")
+    assert input_site["length"]["input_name"] and input_site["length"]["expression"]
+    assert input_site["length"]["value"] is None
+    assert {row["scope"] for row in fixture["effective_inputs"]} == {"run", "trial", "study"}
+    for row in fixture["effective_inputs"]:
+        assert set(row) == types["ResolvedLength"].__required_keys__
+        assert types["same_site"](row, input_site)
+        assert row["searched_range"] if row["scope"] == "study" else row["submitted_value"]
+
+
+def _glue():
+    namespace = {}
+    path = Path(__file__).resolve().parents[1] / "gate" / "glue.py"
+    exec(compile(path.read_text(), str(path), "exec"), namespace)
+    return namespace["transpile_json"]
+
+
+def test_note_enum_and_catalog_short_sentences():
+    assert "NOTE" in Level.__members__, "missing NOTE severity"
+    assert Level.NOTE.value == "note"
+    catalog = diagnostics_catalog()["codes"]
+    assert catalog
+    for code, entry in catalog.items():
+        assert entry.get("user_message"), f"missing user_message: {code}"
+
+
+@pytest.mark.parametrize("case", MATH_CASES, ids=lambda case: case["name"])
+def test_math_keyword_interfaces_keep_exact_diagnostics(case):
+    assert {row["diagnostic"]["code"] for row in MATH_CASES} == {"PF-E5089", "PF-E5090"}
+    source = (FIXTURES / case["fixture"]).read_text()
+    assert source == case["source"]
+    expected = case["diagnostic"]
+    with pytest.raises(CompileError) as caught:
+        transpile_full(source, filename=case["fixture"])
+    diagnostic, = caught.value.diagnostics
+    assert {
+        "severity": diagnostic.level.value, "phase": diagnostic.phase.value,
+        "location": asdict(diagnostic.location),
+        "message": diagnostic.message, "hint": diagnostic.hint,
+        "code": diagnostic.code, "args": diagnostic.args,
+        "user_message": diagnostic.user_message,
+    } == expected
+    assert (diagnostic.message, diagnostic.hint) == render_diagnostic(
+        expected["code"], expected["args"],
+    )
+    location = expected["location"]
+    assert json.loads(_glue()(source)) == {
+        "ok": False,
+        "error": f"<input>:{location['line']}:{location['col']}: {expected['message']}",
+        "diagnostics": [{
+            "line": location["line"], "col": location["col"], "endCol": location["end_col"],
+            "message": expected["message"] + " — " + expected["hint"],
+            "severity": expected["severity"], "code": expected["code"],
+            "args": expected["args"], "user_message": expected["user_message"],
+        }],
+    }
+
+
+def _restore_ema_seed_text(text):
+    """Undo only the declared message/hint literals on the live product side."""
+    for field in ("message", "hint"):
+        text = text.replace(EMA_SEED_TEXT_DELTA[field], BEFORE["PF-W1505"][field])
+    return text
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
+def test_real_interfaces_keep_notes_and_short_sentences(case):
+    source = case["source"]
+    failure = None
+    try:
+        diagnostics = transpile_full(source)["diagnostics"]
+        ok = True
+    except CompileError as exc:
+        diagnostics, ok = exc.diagnostics, False
+        failure = exc
+    envelope = json.loads(_glue()(source))
+    assert ok == envelope["ok"] == case["ok"]
+    assert len(diagnostics) == len(envelope["diagnostics"])
+    for code, control in case["controls"].items():
+        selected = [d for d in diagnostics if d.code == code]
+        assert selected, f"real product control did not emit {code}"
+        assert all(d.level.value == control["after"] for d in selected)
+    if not ok:
+        assert any(d.level == Level.ERROR for d in diagnostics)
+    for diagnostic, entry in zip(diagnostics, envelope["diagnostics"]):
+        assert entry["code"] == diagnostic.code
+        assert entry["severity"] == diagnostic.level.value
+        assert entry["args"] == diagnostic.args
+        assert entry["user_message"] == diagnostic.user_message
+        assert entry["user_message"] == diagnostics_catalog()["codes"][diagnostic.code]["user_message"]
+        assert entry["message"] == (diagnostic.message + " — " + diagnostic.hint
+                                    if diagnostic.hint else diagnostic.message)
+    baseline = PRODUCT_BEFORE["interfaces"][case["name"]]
+    normalized = copy.deepcopy(envelope)
+    python_rows = []
+    for d, row in zip(diagnostics, normalized["diagnostics"]):
+        row.pop("user_message")
+        level = "warning" if d.code in NOTE_CODES else d.level.value
+        row["severity"] = level
+        message, hint = d.message, d.hint
+        if d.code == "PF-W1505":
+            assert message == EMA_SEED_TEXT_DELTA["message"]
+            assert hint == EMA_SEED_TEXT_DELTA["hint"]
+            message = _restore_ema_seed_text(message)
+            hint = _restore_ema_seed_text(hint)
+            row["message"] = _restore_ema_seed_text(row["message"])
+        python_rows.append({"severity": level, "phase": d.phase.value,
+                            "location": asdict(d.location) if d.location else None,
+                            "message": message, "hint": hint, "code": d.code, "args": d.args})
+    assert python_rows == baseline["python"]
+    if "error" in normalized:
+        normalized["error"] = _restore_ema_seed_text(normalized["error"])
+    expected_wire = json.loads(PRODUCT_BEFORE["wire"][case["name"]])
+    if "cpp" in normalized and "cpp" in expected_wire:
+        normalized["cpp"] = without_trade_history_policy(legacy_tickerid_cpp(normalized["cpp"]))
+        expected_wire["cpp"] = without_trade_history_policy(expected_wire["cpp"])
+        # The frozen chart EMA fixture includes precalculation. Expect the
+        # checked EMA type and guarded replay together on the frozen side.
+        if "ta::EMA " in expected_wire["cpp"]:
+            expected_wire["cpp"] = with_checked_ta(expected_wire["cpp"], precalc=True)
+    assert json.dumps(normalized) == json.dumps(expected_wire)
+    if failure:
+        text = PRODUCT_BEFORE["text"][case["name"]]
+        assert _restore_ema_seed_text(str(failure)) == text["error"]
+        legacy_levels = [replace(d, level=Level.WARNING) if d.code in NOTE_CODES else d for d in diagnostics]
+        assert _restore_ema_seed_text(CompileError(legacy_levels).format(source)) == text["format"]
+        if any(d.level == Level.NOTE for d in diagnostics):
+            assert "note[ANALYZER]:" in failure.format(source)
+
+
+# -- Warning twins: the sentence says what the warning does ---------------------------
+#
+# A problem the support checker finds in a switch arm is accepted with a warning
+# (``SupportChecker._err``): PF-W1nnn is PF-E1nnn's template as a warning, and the
+# generator creates a twin as a copy of the error's entry. Authoring both with one
+# sentence is the easy mistake -- the first authoring copied each error's sentence
+# into its twin, and it said PineForge refused a call in a script that had just
+# transpiled. Each twin needs a sentence of its own.
+
+REFUSAL = re.compile(r"\b(?:refus|reject)\w*", re.IGNORECASE)
+TRADINGVIEW_REFUSAL = re.compile(r"\bTradingView (?:refus|reject)\w*", re.IGNORECASE)
+
+
+def _asserts_refusal(template):
+    """Whether a sentence says something is refused. What TradingView refuses is a
+    fact about TradingView (``a call TradingView rejects``) and may stay."""
+    return bool(REFUSAL.search(TRADINGVIEW_REFUSAL.sub("", template)))
+
+
+def _assert_twin_sentence(catalog, twin_code):
+    error_code = "PF-E" + twin_code[4:]
+    twin, error = catalog[twin_code], catalog[error_code]
+    sentence = twin["user_message"]
+    assert twin["severity"] == "warning", twin_code
+    assert sentence != error["user_message"], f"{twin_code} copies the sentence of {error_code}"
+    assert not _asserts_refusal(sentence), (twin_code, sentence)
+    assert re.search(r"\bwarns?\b", sentence), (twin_code, sentence)
+    if "inside a switch arm" in twin["explanation"]:
+        # The catalog's own meaning of the twin: it warns and the arm keeps its lowering.
+        assert "switch arm" in sentence and "lowering" in sentence, (twin_code, sentence)
+    else:
+        # A warning everywhere (bar_index, last_bar_index, timenow): no arm to name.
+        assert "switch arm" not in sentence, (twin_code, sentence)
+
+
+def test_every_switch_arm_twin_is_covered():
+    catalog = diagnostics_catalog()["codes"]
+    assert len(TWINS) >= 97 and len(set(TWINS)) == len(TWINS)
+    assert all(code in catalog for code in TWINS)
+
+
+@pytest.mark.parametrize("twin_code", TWINS)
+def test_switch_arm_twin_sentence_is_its_own_and_is_not_a_refusal(twin_code):
+    _assert_twin_sentence(diagnostics_catalog()["codes"], twin_code)
+
+
+def test_no_nonfatal_sentence_claims_a_refusal():
+    """A warning or a note means the script transpiled."""
+    for code, entry in diagnostics_catalog()["codes"].items():
+        if entry["severity"] != "error":
+            assert not _asserts_refusal(entry["user_message"]), (code, entry["user_message"])
+
+
+@pytest.mark.parametrize("sentence, refuses", [
+    ("PineForge cannot load external seed data feeds, so request.seed is refused.", True),
+    ("PineForge has no implementation of this ta.* function, so the call is refused instead "
+     "of compiling to a silent stub.", True),
+    ("A call whose arguments match none of TradingView''s signatures is refused, "
+     "as TradingView refuses it.", True),
+    ("The timeframe string of request.security is not a valid Pine timeframe, "
+     "so PineForge rejects it.", True),
+    ("TradingView rejects a method call written straight after a history index, x[k].method().", False),
+    ("The missing str.repeat count produces an empty string for a call TradingView rejects.", False),
+    ("PineForge cannot load external seed data feeds, so request.seed cannot return any. "
+     "In a switch arm PineForge only warns and keeps the arm''s lowering.", False),
+])
+def test_refusal_wording_detector(sentence, refuses):
+    assert _asserts_refusal(sentence) is refuses
+
+
+@pytest.mark.parametrize("twin_code", ["PF-W1003", "PF-W1013", "PF-W1027", "PF-W1090", "PF-W1096"])
+def test_twin_check_rejects_the_sentence_copied_from_the_error(twin_code):
+    catalog = diagnostics_catalog()["codes"]
+    catalog[twin_code]["user_message"] = catalog["PF-E" + twin_code[4:]]["user_message"]
+    with pytest.raises(AssertionError):
+        _assert_twin_sentence(catalog, twin_code)
+
+
+@pytest.mark.parametrize("twin_code, sentence", [
+    # refusal wording behind a correct switch-arm clause
+    ("PF-W1027", "request.seed is refused. In a switch arm PineForge only warns and keeps the arm''s lowering."),
+    # neither a warning nor a switch-arm clause
+    ("PF-W1027", "PineForge cannot load external seed data feeds, so request.seed cannot return any."),
+    # a switch-arm clause that does not say it only warns
+    ("PF-W1027", "PineForge has no seed data. In a switch arm PineForge keeps the arm''s lowering."),
+    # a switch-arm clause on a warning that is not about a switch arm
+    ("PF-W1067", "PineForge warns that bar_index differs. In a switch arm PineForge only warns "
+                 "and keeps the arm''s lowering."),
+])
+def test_twin_check_rejects_other_false_sentences(twin_code, sentence):
+    catalog = diagnostics_catalog()["codes"]
+    catalog[twin_code]["user_message"] = sentence
+    with pytest.raises(AssertionError):
+        _assert_twin_sentence(catalog, twin_code)
+
+
+HEAD = '//@version=6\nstrategy("T", overlay = true)\n'
+TAIL = 'if x > 0\n    strategy.entry("L", strategy.long)\n'
+# The accepted-arm shapes tests/test_tail_f_rules.py pins at the Python interface.
+ARM_SEED = (HEAD + 'k = bar_index % 2\nx = switch k\n'
+            '    0 => request.seed("seed_crypto_santiment", "BTC", close)\n'
+            '    => 1.0\n' + TAIL)
+ARM_TEXT_CONSTANT = (HEAD + 'm = close > open ? "L" : "R"\nta_ = switch m\n'
+                     '    "L" => text.align_left\n    "R" => text.align_right\n'
+                     'if barstate.islast\n    label.new(bar_index, close, "x", textalign = ta_)\n'
+                     'x = 1\n' + TAIL)
+OUTSIDE_ARM_SEED = HEAD + 'x = request.seed("seed_crypto_santiment", "BTC", close)\n' + TAIL
+ARM_CASES = {
+    "request.seed": (ARM_SEED, "PF-W1027", "request.seed"),
+    "text constant": (ARM_TEXT_CONSTANT, "PF-W1078", "text.align_left"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ARM_CASES))
+def test_an_accepted_switch_arm_warns_with_a_sentence_that_says_so(name):
+    source, code, needle = ARM_CASES[name]
+    catalog = diagnostics_catalog()["codes"]
+    out = transpile_full(source)  # a refusal would raise CompileError
+    assert out["cpp"]
+    found = [d for d in out["diagnostics"] if d.code == code]
+    assert found and any(needle in d.message for d in found), \
+        [(d.code, d.message) for d in out["diagnostics"]]
+    sentence = catalog[code]["user_message"]
+    assert "switch arm" in sentence and re.search(r"\bwarns?\b", sentence)
+    assert not _asserts_refusal(sentence)
+    for d in found:
+        assert d.level == Level.WARNING
+        assert d.user_message == sentence
+    envelope = json.loads(_glue()(source))
+    assert envelope["ok"] is True
+    wire = [e for e in envelope["diagnostics"] if e["code"] == code]
+    assert len(wire) == len(found)
+    assert all(e["severity"] == "warning" and e["user_message"] == sentence for e in wire)
+    # Nothing an accepted script carries says that something was refused.
+    assert not [e["code"] for e in envelope["diagnostics"] if _asserts_refusal(e["user_message"])]
+
+
+def test_the_same_call_outside_a_switch_arm_keeps_the_error_sentence():
+    catalog = diagnostics_catalog()["codes"]
+    with pytest.raises(CompileError) as refused:
+        transpile_full(OUTSIDE_ARM_SEED)
+    errors = [d for d in refused.value.diagnostics if d.code == "PF-E1027"]
+    assert errors, [(d.code, d.message) for d in refused.value.diagnostics]
+    assert all(d.level == Level.ERROR for d in errors)
+    assert errors[0].user_message == catalog["PF-E1027"]["user_message"]
+    assert errors[0].user_message != catalog["PF-W1027"]["user_message"]
+    envelope = json.loads(_glue()(OUTSIDE_ARM_SEED))
+    assert envelope["ok"] is False
+    assert any(e["code"] == "PF-E1027" and e["severity"] == "error" for e in envelope["diagnostics"])
+
+
+ARRAY_HISTORY_IN_REQUEST = (
+    '//@version=6\nstrategy("shape", overlay = true, max_lines_count = 500)\n'
+    "a = array.from(close)\n"
+    'r = request.security(syminfo.tickerid, "60", (a[1]).size())\n'
+    "if r > 0\n"
+    '    strategy.entry("L", strategy.long)\n')
+
+
+def test_array_history_in_a_request_is_described_as_array_history_not_references():
+    """PF-E6062 is the array and matrix history scope check (collection_history.py,
+    tests/test_array_history.py ``request_security_size``); the history of a
+    user-defined type or drawing reference in a request is PF-E3043's."""
+    catalog = diagnostics_catalog()["codes"]
+    with pytest.raises(CompileError) as refused:
+        transpile_full(ARRAY_HISTORY_IN_REQUEST)
+    found = [d for d in refused.value.diagnostics if d.code == "PF-E6062"]
+    assert found, [(d.code, d.message) for d in refused.value.diagnostics]
+    assert all("inside a request.security expression" in d.message for d in found)
+    sentence = catalog["PF-E6062"]["user_message"]
+    assert all(d.level == Level.ERROR and d.user_message == sentence for d in found)
+    assert "array" in sentence and "matrix" in sentence and "request.security" in sentence
+    assert "user-defined" not in sentence and "drawing" not in sentence
+    assert sentence != catalog["PF-E3043"]["user_message"]
+    envelope = json.loads(_glue()(ARRAY_HISTORY_IN_REQUEST))
+    assert envelope["ok"] is False
+    assert {e["user_message"] for e in envelope["diagnostics"] if e["code"] == "PF-E6062"} == {sentence}
+
+
+# -- A call PineForge skips: the sentence names the call and says it does nothing -----
+#
+# PF-W1508 (a bare call) and PF-W1509 (the same template, spelled for a namespaced one)
+# first said "{name} is not drawn in backtests.". The support checker emits the note for
+# alert() and alertcondition() as well as plot() and table.new(), and an alert draws
+# nothing on a chart, so the sentence described a drawing that never existed.
+# "{name}() does nothing in a backtest." holds for every call the note covers. `name` is
+# the call's bare or dotted name and never carries parentheses (the checker spells
+# "{name}(...)" itself, SupportChecker._visit_FuncCall), so the template's "()" is the
+# only pair a rendered sentence has.
+
+NO_EFFECT_TEMPLATES = {"PF-W1508": "{name}() does nothing in a backtest.",
+                       "PF-W1509": "{full}() does nothing in a backtest."}
+# (script, the name its note carries): the two calls the old sentence was wrong for, and
+# plot and table.new, which the note always covered.
+NO_EFFECT_CASES = [
+    pytest.param(HEAD + 'alert("go", alert.freq_once_per_bar)\n', "alert", id="alert"),
+    pytest.param(HEAD + 'alertcondition(close > open, "up", "close is above open")\n',
+                 "alertcondition", id="alertcondition"),
+    pytest.param(HEAD + "plot(close)\n", "plot", id="plot"),
+    pytest.param(HEAD + "t = table.new(position.top_right, 1, 1)\n", "table.new", id="table_new"),
+]
+
+
+@pytest.mark.parametrize("source, name", NO_EFFECT_CASES)
+def test_a_skipped_call_note_names_the_call_and_says_it_does_nothing(source, name):
+    template = NO_EFFECT_TEMPLATES["PF-W1508"]
+    sentence = f"{name}() does nothing in a backtest."
+    out = transpile_full(source)
+    notes = [d for d in out["diagnostics"] if d.code == "PF-W1508"]
+    assert len(notes) == 1, [(d.code, d.message) for d in out["diagnostics"]]
+    note = notes[0]
+    # Identity, level, arguments and the English text are what they were.
+    assert note.level == Level.NOTE
+    assert note.args == {"name": name}
+    assert note.message == f"{name}(...) has no effect in PineForge backtests (visual only)."
+    assert note.hint is None
+    # user_message is the raw catalog template; a receiver renders it with args as text.
+    assert note.user_message == template
+    assert render(note.user_message, note.args) == sentence
+    envelope = json.loads(_glue()(source))
+    assert envelope["ok"] is True
+    wire = [e for e in envelope["diagnostics"] if e["code"] == "PF-W1508"]
+    assert len(wire) == 1
+    assert wire[0]["severity"] == "note"
+    assert wire[0]["args"] == {"name": name}
+    assert wire[0]["message"] == note.message
+    assert wire[0]["user_message"] == template
+    assert render(wire[0]["user_message"], wire[0]["args"]) == sentence
+
+
+def test_the_alias_template_is_the_same_sentence_over_its_own_argument():
+    """PF-W1509 is never classified (the text classifier picks PF-W1508 where the two
+    templates tie), but it is a catalog entry a receiver can be handed."""
+    catalog = diagnostics_catalog()["codes"]
+    for code, argument in (("PF-W1508", "name"), ("PF-W1509", "full")):
+        entry = catalog[code]
+        assert entry["severity"] == "note" and list(entry["args"]) == [argument], code
+        assert entry["user_message"] == NO_EFFECT_TEMPLATES[code], code
+        assert "drawn" not in entry["user_message"], code
+        assert render(entry["user_message"], {argument: "table.new"}) == \
+            "table.new() does nothing in a backtest."
+    assert (catalog["PF-W1509"]["user_message"].replace("{full}", "{name}")
+            == catalog["PF-W1508"]["user_message"])

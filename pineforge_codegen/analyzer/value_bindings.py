@@ -1,0 +1,638 @@
+"""Resolve authored value uses by lexical scope and declaration position.
+
+The type analyzer and emitter keep inventories of storage names. Those
+inventories cannot establish whether a declaration is visible at a Pine use.
+Keep the authored binding on the read itself so a copied request argument
+retains its call-site environment.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+
+from ..ast_nodes import (
+    ASTNode, Assignment, EnumDecl, ForInStmt, ForStmt, FuncCall, FuncDef,
+    Identifier, IfStmt, MemberAccess, MethodDef, Program, StrategyDecl, Subscript, SwitchStmt,
+    TupleAssign, TypeDecl, VarDecl, WhileStmt,
+)
+from ..errors import Phase
+from ..library_inline import is_source_form
+from ..limits import TimeBudget, iter_ast_nodes, syntax_children
+from ..security_contexts import GLOBAL_ANNOTATION
+from ..written_types import WrittenTypes
+from .diagnostics import DiagnosticsHelper
+from .tables import BUILTIN_VARS
+
+
+_VALUE_USE = "pf_authored_value_use"
+_WRITE_DECL = "pf_write_declaration"
+_RECEIVER_TYPE = "pf_receiver_type"
+_GLOBAL_ONLY_CALLS = frozenset({"strategy.risk.allow_entry_in"})
+
+
+@dataclass(frozen=True)
+class BindingInfo:
+    """Describe an identifier's binding kind and declaring callable."""
+
+    kind: str
+    callable: str | None
+
+
+@dataclass(frozen=True)
+class _Binding:
+    name: str
+    declaration: int
+    position: int
+    kind: str
+    callable: str | None = None
+
+
+@dataclass(frozen=True)
+class _ValueUse:
+    binding: _Binding | None
+    refusal: str | None = None
+
+
+@dataclass
+class _Scope:
+    parent: _Scope | None
+    kind: str
+    callable: str | None = None
+    declarations: dict[str, list[_Binding]] = field(default_factory=dict)
+
+    def resolve(self, name: str, position: int) -> _Binding | None:
+        scope = self
+        while scope is not None:
+            # Field labels are inventoried for default diagnostics, but are
+            # never values available to another field's initializer.
+            if scope.kind != "fields":
+                for binding in reversed(scope.declarations.get(name, ())):
+                    if binding.position < position:
+                        return binding
+            scope = scope.parent
+        return None
+
+    def enclosing(self, kind: str) -> _Scope | None:
+        scope = self
+        while scope is not None:
+            if scope.kind == kind:
+                return scope
+            scope = scope.parent
+        return None
+
+    def inside(self, kind: str) -> bool:
+        return self.enclosing(kind) is not None
+
+
+def _declared_names(node: ASTNode):
+    if isinstance(node, (FuncDef, MethodDef)):
+        return tuple(node.params)
+    if isinstance(node, VarDecl):
+        return (node.name,)
+    if isinstance(node, TupleAssign):
+        return tuple(name for name in node.names if name != "_")
+    if isinstance(node, ForStmt):
+        return (node.var,)
+    if isinstance(node, ForInStmt):
+        return tuple(name for name in (node.vars or [node.var]) if name and name != "_")
+    return ()
+
+
+class ValueBindings(DiagnosticsHelper):
+    """Resolve reads, receivers and writes, and validate built-in call scope.
+
+    A declaration is visible only at later positions in its own scope and
+    descendant scopes. Inventorying the whole tree lets diagnostics retain
+    their established wording; it never makes an inaccessible binding visible.
+    Frozen use annotations contain no scope/tree references, so lowering can
+    copy them without copying the lexical environment.
+    """
+
+    @staticmethod
+    def copy_history_parameter(read: Subscript) -> str | None:
+        """The scalar formal copied by this history read's local declaration."""
+        return (read.annotations or {}).get("copy_history_parameter")
+
+    @staticmethod
+    def copied_history_parameters(func: FuncDef | MethodDef) -> tuple[str, ...]:
+        return (func.annotations or {}).get("copied_history_parameters", ())
+
+    def __init__(self, program: Program, filename: str,
+                 budget: TimeBudget | None = None) -> None:
+        self.program = program
+        self._filename = filename
+        self.budget = budget
+        self.position = 0
+        self.scopes: list[_Scope] = []
+        self.uses: list[tuple[Identifier, _Scope, int, str]] = []
+        self.receivers: list[ASTNode] = []
+        self._local_global_only_calls: dict[int, str] = {}
+        self.callable_declarations: dict[str, int] = {}
+        self.call_owners: dict[int, str] = {}
+        self._callable_key: str | None = None
+        self.written_declarations: set[tuple[int, str]] = set()
+        # Current-tree identities for numeric source queries. Authored-use
+        # annotations can retain pre-lowering identities through a copy.
+        self.declaration_bindings: dict[int, tuple[int, str] | None] = {}
+
+    def _scope(self, parent: _Scope | None, kind: str,
+               callable_name: str | None = None) -> _Scope:
+        if callable_name is None and parent is not None:
+            callable_name = parent.callable
+        scope = _Scope(parent, kind, callable=callable_name)
+        self.scopes.append(scope)
+        return scope
+
+    def _declare(self, scope: _Scope, name: str, node: ASTNode, kind: str) -> None:
+        if name == "_":
+            return
+        self.position += 1
+        scope.declarations.setdefault(name, []).append(
+            _Binding(name, id(node), self.position, kind, scope.callable),
+        )
+
+    def binding_of(self, node: Identifier) -> BindingInfo | None:
+        """Return the kind and declaring callable recorded on this identifier."""
+        use = (node.annotations or {}).get(_VALUE_USE)
+        if not isinstance(use, _ValueUse) or use.binding is None:
+            return None
+        return BindingInfo(use.binding.kind, use.binding.callable)
+
+    @staticmethod
+    def has_value_binding(node: Identifier) -> bool:
+        """Whether a namespace-shaped receiver names an authored value."""
+        use = (node.annotations or {}).get(_VALUE_USE)
+        return isinstance(use, _ValueUse) and use.binding is not None
+
+    @staticmethod
+    def unbound_qualifier(callee) -> str | None:
+        """A qualifier proven to have no value at the written call site.
+
+        Synthetic receivers without a lexical lookup still need type dispatch.
+        """
+        if isinstance(callee, MemberAccess) and isinstance(callee.object, Identifier):
+            use = (callee.object.annotations or {}).get(_VALUE_USE)
+            if isinstance(use, _ValueUse) and use.binding is None:
+                return callee.object.name
+        return None
+
+    @staticmethod
+    def bind_fieldless_receiver(receiver: Identifier, spec) -> None:
+        """Keep the type known to have no fields after its lexical scope ends."""
+        receiver.annotations = {**(receiver.annotations or {}), "fieldless_member_type": spec}
+
+    @staticmethod
+    def bind_collection_method(call: FuncCall, namespace: str) -> None:
+        """Retain the intrinsic's owner after the receiver's scope ends."""
+        call.annotations = {**(call.annotations or {}), "collection_method_namespace": namespace}
+
+    @staticmethod
+    def call_namespace(call: FuncCall, binding=None) -> str | None:
+        """The builtin owner of a member call, in either calling convention."""
+        if not isinstance(call.callee, MemberAccess):
+            return None
+        namespace = (call.annotations or {}).get("collection_method_namespace")
+        if namespace is not None:
+            return namespace
+        receiver = call.callee.object
+        if binding is not None or (receiver.annotations or {}).get(GLOBAL_ANNOTATION):
+            return None
+        return ValueBindings.namespace_name(receiver)
+
+    @staticmethod
+    def namespace_name(receiver, *, symbol=None, owner_spec=None) -> str | None:
+        """Return the qualifier's spelling only if this read can name a namespace."""
+        if not isinstance(receiver, Identifier):
+            return None
+        notes = receiver.annotations or {}
+        fieldless = notes.get("fieldless_member_type")
+        if ((owner_spec is not None and owner_spec.kind != "udt")
+                or (fieldless is not None and (owner_spec is None or owner_spec == fieldless))):
+            return receiver.name
+        use = notes.get(_VALUE_USE)
+        if isinstance(use, _ValueUse):
+            binding = use.binding
+            # A copied use keeps its original scope. A qualifier deliberately
+            # left behind when its variable was renamed still names the builtin.
+            if (binding is not None and binding.kind != "builtin"
+                    and binding.name == receiver.name):
+                return None
+        elif (getattr(symbol, "_pf_decl_node_id", None) is not None
+              or getattr(symbol, "_pf_parameter_owner", None) is not None
+              or (owner_spec is not None and owner_spec.kind == "udt")):
+            # A synthetic read can still have a resolved symbol or receiver type.
+            return None
+        return receiver.name
+
+    @staticmethod
+    def receiver_type(receiver) -> str | None:
+        """The written type of a method call's receiver, None when not known."""
+        return (getattr(receiver, "annotations", None) or {}).get(_RECEIVER_TYPE)
+
+    @staticmethod
+    def is_table(receiver) -> bool:
+        """Whether the receiver of a method call is a table."""
+        return ValueBindings.receiver_type(receiver) == "table"
+
+    @staticmethod
+    def is_table_receiver(receiver) -> bool:
+        """Whether a call on ``receiver`` is a table's own method or a function
+        of the ``table`` namespace: a table has no C++ value."""
+        return (ValueBindings.is_table(receiver)
+                or ValueBindings.namespace_name(receiver) == "table")
+
+    @staticmethod
+    def declaration_of(node: Identifier) -> tuple[int, str] | None:
+        """Read an authored variable declaration without visiting its use."""
+        use = (node.annotations or {}).get(_VALUE_USE)
+        if (not isinstance(use, _ValueUse) or use.binding is None
+                or use.binding.kind not in ("global", "local")):
+            return None
+        return use.binding.declaration, use.binding.name
+
+    def ctor_binding(self, node: Identifier) -> tuple[int, str] | None:
+        """Use the current declaration unless this actual came from a caller."""
+        if (node.annotations or {}).get(GLOBAL_ANNOTATION):
+            # A payload actual was copied into the helper. Its caller bound
+            # it already; a formal or local here cannot substitute for it.
+            return self.declaration_of(node)
+        return self.declaration_bindings.get(id(node))
+
+    @staticmethod
+    def is_ctor_parameter(node: Identifier) -> bool:
+        use = (node.annotations or {}).get(_VALUE_USE)
+        return (isinstance(use, _ValueUse) and use.binding is not None
+                and use.binding.kind == "parameter")
+
+    @staticmethod
+    def write_declaration(node: Identifier) -> tuple[int, str] | None:
+        return (node.annotations or {}).get(_WRITE_DECL)
+
+    def bind_parameter_copy_history(self) -> None:
+        """An immutable local copying a numeric parameter shares its history.
+
+        Only a declaration executed on every invocation is an alias. A
+        declaration inside another branch, a conversion, or a reassigned
+        local needs storage of its own. Resolve by declaration, so shadowing
+        either name cannot redirect a history read.
+        """
+        positions = None
+        for func in self.program.body:
+            if not isinstance(func, FuncDef):
+                continue
+            hints = dict(zip(func.params, (func.annotations or {}).get("param_type_hints", ())))
+            aliases = {}
+            for stmt in func.body:
+                if (not isinstance(stmt, VarDecl) or stmt.is_var or stmt.is_varip
+                        or not isinstance(stmt.value, Identifier)):
+                    continue
+                actual = stmt.value
+                key = id(stmt), stmt.name
+                param = id(func), actual.name
+                if (self.declaration_bindings.get(id(actual)) == param
+                        and hints.get(actual.name) in ("float", "int")
+                        and (not stmt.type_hint or stmt.type_hint == hints[actual.name])
+                        and key not in self.written_declarations
+                        and param not in self.written_declarations):
+                    aliases[key] = actual
+            if not aliases:
+                continue
+            # Share an existing series, but keep a scalar parameter scalar.
+            indexed = set()
+            copied_parameters = set()
+            copies = []
+            for read, _ in iter_ast_nodes(func):
+                if not isinstance(read, Subscript) or not isinstance(read.object, Identifier):
+                    continue
+                key = self.declaration_bindings.get(id(read.object))
+                if key in aliases:
+                    copies.append((read, aliases[key]))
+                elif key is not None and key[0] == id(func):
+                    indexed.add(key[1])
+            for read, actual in copies:
+                receiver = read.object
+                # Keep the source location of the read. The binder must
+                # still see the formal, not a later declaration of its name.
+                if positions is None:
+                    positions = {id(node): (scope, pos) for node, scope, pos, _ in self.uses}
+                scope, position = positions[id(receiver)]
+                binding = scope.resolve(actual.name, position)
+                if binding is not None and binding.declaration == id(func):
+                    if actual.name in indexed:
+                        read.object = replace(actual, loc=receiver.loc)
+                        self.declaration_bindings[id(read.object)] = (id(func), actual.name)
+                    else:
+                        # A skipped call holds the last argument. Retain its
+                        # identity without imposing a series on every caller.
+                        read.annotations = {
+                            **(read.annotations or {}), "copy_history_parameter": actual.name,
+                        }
+                        copied_parameters.add(actual.name)
+            if copied_parameters:
+                func.annotations = {
+                    **(func.annotations or {}),
+                    "copied_history_parameters": tuple(
+                        p for p in func.params if p in copied_parameters),
+                }
+
+    def _record_write(self, node: Identifier, key: tuple[int, str]) -> None:
+        self.written_declarations.add(key)
+        node.annotations = {**(node.annotations or {}), _WRITE_DECL: key}
+
+    @staticmethod
+    def writes_by_declaration(program: Program) -> dict[tuple[int, str], set[int]]:
+        """Every authored assignment, including writes inside expression blocks."""
+        writes: dict[tuple[int, str], set[int]] = {}
+        for node, _ in iter_ast_nodes(program):
+            if isinstance(node, Assignment) and isinstance(node.target, Identifier):
+                binding = ValueBindings.write_declaration(node.target)
+                if binding is not None:
+                    writes.setdefault(binding, set()).add(id(node))
+        return writes
+
+    def check_use(self, node: Identifier) -> None:
+        use = (node.annotations or {}).get(_VALUE_USE)
+        if (not isinstance(use, _ValueUse) or use.binding is not None
+                or use.refusal is None):
+            return
+        if use.refusal == "write":
+            self._error(f"Undefined variable: '{node.name}'", node.loc)
+        if use.refusal == "late_global":
+            self._error(
+                f"Global variable '{node.name}' is read before its declaration "
+                "in a function.",
+                node.loc,
+            )
+        if use.refusal == "outside":
+            self._error(
+                f"Block-local variable '{node.name}' is read outside its block.",
+                node.loc,
+            )
+        self._error(
+            f"Variable '{node.name}' is not declared in the current lexical scope before this use.",
+            node.loc,
+        )
+
+    def rename_declarations(self, names: dict[tuple[int, str], str], *,
+                            value_receivers: set[int] | None = None) -> None:
+        """Rename only uses resolved to these exact current-tree declarations.
+
+        Keep copied authored-use metadata consistent for the next analysis.
+        Initializers and earlier global reads retain their exact bindings;
+        parameter uses change only when their declaring callable is selected.
+        When separating script variables, only the qualifiers in
+        ``value_receivers`` follow the declaration. A namespace constant
+        such as ``dayofweek.monday`` keeps its spelling.
+        """
+        for node, _scope, _position, role in self.uses:
+            key = self.declaration_bindings.get(id(node))
+            if key not in names:
+                continue
+            if self.budget is not None:
+                self.budget.check(node.loc, Phase.ANALYZER)
+            spelling = names[key]
+            if (role != "qualifier" or value_receivers is None
+                    or id(node) in value_receivers):
+                node.name = spelling
+            self.declaration_bindings[id(node)] = (key[0], spelling)
+            if role == "write":
+                self.written_declarations.discard(key)
+                self._record_write(node, (key[0], spelling))
+            use = (node.annotations or {}).get(_VALUE_USE)
+            if isinstance(use, _ValueUse) and use.binding is not None:
+                node.annotations[_VALUE_USE] = replace(
+                    use, binding=replace(
+                        use.binding, name=spelling, declaration=key[0],
+                    ),
+                )
+
+    def _missing(self, name: str, scope: _Scope, position: int,
+                 role: str) -> str | None:
+        # These distinctions choose an existing diagnostic, not visibility.
+        # Every caller has already failed the same _Scope.resolve lookup.
+        if role == "write":
+            return "write"
+        if role == "qualifier":
+            # An unavailable value leaves the namespace/type handler in charge.
+            return None
+        fields = scope.enclosing("fields")
+        declarations = [
+            binding for owner in self.scopes
+            if owner.kind != "builtin"
+            and (owner.kind != "fields" or owner is fields)
+            for binding in owner.declarations.get(name, ())
+        ]
+        if not declarations:
+            # Wholly unknown values/type qualifiers keep the analyzer's and
+            # emitter's existing fallback, warning or specialized diagnostic.
+            # The measured scope rule concerns an authored declaration that
+            # is unavailable at this use.
+            return None
+        if scope.inside("default"):
+            return "unbound"
+        globals_ = self.global_scope.declarations.get(name, ())
+        if scope.inside("callable") and any(b.position > position for b in globals_):
+            return "late_global"
+        # Retain PF-E2054 for inaccessible loop binders, including a use before
+        # their loop, and PF-E2075 for a later ordinary declaration.
+        if any(binding.kind == "loop" for binding in declarations):
+            return "outside"
+        if any(binding.position > position for binding in declarations):
+            return "unbound"
+        return "outside"
+
+    def resolve(self) -> None:
+        from .v6_forms import validate_v6_forms
+        validate_v6_forms(self.program, self._filename, self.budget)
+        # Import after Analyzer has loaded; reuse its namespace inventory.
+        from .base import _BUILTIN_NAMESPACE_NAMES
+
+        # Keep qualifiers until declarations are known: a visible value binds
+        # normally, and a missing value leaves namespace/type handling intact.
+        self.namespaces = _BUILTIN_NAMESPACE_NAMES | {
+            node.name for node, _ in iter_ast_nodes(self.program)
+            if isinstance(node, (TypeDecl, EnumDecl))
+        }
+        self.builtins = self._scope(None, "builtin")
+        self.builtins.declarations = {
+            name: [_Binding(name, 0, 0, "builtin")]
+            for name in BUILTIN_VARS
+        }
+        # The linker gives every imported global a unique spelling. The
+        # script can read those globals, but its own declarations must not
+        # capture a builtin in a definition inserted after them.
+        linked = self._scope(self.builtins, "global")
+        self.global_scope = self._scope(linked, "global")
+        for stmt in self.program.body:
+            scope = linked if (stmt.annotations or {}).get("library") else self.global_scope
+            self._visit(stmt, scope)
+        for node, scope, position, role in self.uses:
+            if self.budget is not None:
+                self.budget.check(node.loc, Phase.ANALYZER)
+            binding = scope.resolve(node.name, position)
+            self.declaration_bindings[id(node)] = (
+                (binding.declaration, binding.name)
+                if binding is not None and binding.kind != "builtin" else None
+            )
+            if role == "write" and binding is not None:
+                self._record_write(node, (binding.declaration, binding.name))
+            origin = (node.annotations or {}).get(_VALUE_USE)
+            if not isinstance(origin, _ValueUse):
+                # Check the written scope once. Lowering can copy an authored
+                # argument into a different scope without moving its Pine call.
+                function_name = self._local_global_only_calls.get(id(node))
+                if function_name is not None and binding is None:
+                    self._error(f"Cannot use '{function_name}' in local scope.", node.loc)
+                origin = _ValueUse(
+                    binding,
+                    None if binding is not None else self._missing(
+                        node.name, scope, position, role,
+                    ),
+                )
+                node.annotations = {**(node.annotations or {}), _VALUE_USE: origin}
+            self.check_use(node)
+        if self.receivers:
+            types = WrittenTypes(self.program, self.ctor_binding)
+            for receiver in self.receivers:
+                if self.budget is not None:
+                    self.budget.check(receiver.loc, Phase.ANALYZER)
+                receiver.annotations = {
+                    **(receiver.annotations or {}), _RECEIVER_TYPE: types.type_of(receiver),
+                }
+
+    def _record_local_namespace_call(self, callee: ASTNode) -> None:
+        members = []
+        root = callee
+        while isinstance(root, MemberAccess):
+            members.append(root.member)
+            root = root.object
+        if isinstance(root, Identifier):
+            name = ".".join((root.name, *reversed(members)))
+            if name in _GLOBAL_ONLY_CALLS:
+                self._local_global_only_calls[id(root)] = name
+
+    def _body(self, body: list, scope: _Scope) -> None:
+        for stmt in body:
+            self._visit(stmt, scope)
+
+    def _block(self, body: list, parent: _Scope) -> None:
+        self._body(body, self._scope(parent, "block"))
+
+    def _default(self, value: ASTNode | None, parent: _Scope) -> None:
+        # Defaults keep main's handling of preceding globals. Parameters and
+        # fields do not introduce value bindings in the default's environment.
+        if value is not None:
+            self._visit(value, self._scope(parent, "default"))
+
+    def _visit(self, node: ASTNode | None, scope: _Scope) -> None:
+        if node is None:
+            return
+        self.position += 1
+        if self.budget is not None:
+            self.budget.check(node.loc, Phase.ANALYZER)
+        if isinstance(node, Identifier):
+            self.uses.append((node, scope, self.position, "value"))
+        elif isinstance(node, StrategyDecl):
+            # Strategy settings have their own source-ordered constant
+            # resolver and diagnostics; they are not runtime value reads.
+            return
+        elif isinstance(node, (FuncDef, MethodDef)):
+            if scope.kind != "global":
+                if not is_source_form(node):
+                    return
+                # Preserve the structural definition errors ahead of value
+                # resolution in a body that cannot legally be a callable.
+                if isinstance(node, FuncDef):
+                    if scope.inside("callable"):
+                        self._error(
+                            f"Function '{node.name}' cannot be defined inside a function.",
+                            node.loc,
+                        )
+                    self._error(
+                        f"Function '{node.name}' cannot be defined inside a local block.",
+                        node.loc,
+                    )
+                return
+            for value in (node.annotations or {}).get("param_defaults", ()):
+                self._default(value, scope)
+            local = self._scope(scope, "callable", node.name)
+            key = f"{node.type_name}.{node.name}" if isinstance(node, MethodDef) else node.name
+            self.callable_declarations[key] = id(node)
+            for name in node.params:
+                self._declare(local, name, node, "parameter")
+            self._callable_key = key
+            self._body(node.body, local)
+            self._callable_key = None
+        elif isinstance(node, TypeDecl):
+            fields = self._scope(scope, "fields")
+            for item in node.fields:
+                self._default(item.default, fields)
+                self._declare(fields, item.name, node, "field")
+        elif isinstance(node, (VarDecl, TupleAssign)):
+            self._visit(node.value, scope)
+            for name in _declared_names(node):
+                self._declare(
+                    scope, name, node, "global" if scope.kind == "global" else "local",
+                )
+        elif isinstance(node, Assignment):
+            # Locate the first offending authored use, including a write to a
+            # declaration whose storage survived its lexical scope.
+            if isinstance(node.target, Identifier):
+                self.position += 1
+                self.uses.append((node.target, scope, self.position, "write"))
+            else:
+                self._visit(node.target, scope)
+            self._visit(node.value, scope)
+        elif isinstance(node, IfStmt):
+            self._visit(node.condition, scope)
+            self._block(node.body, scope)
+            self._block(node.else_body, scope)
+        elif isinstance(node, ForStmt):
+            self._visit(node.start, scope)
+            local = self._scope(scope, "block")
+            for name in _declared_names(node):
+                self._declare(local, name, node, "loop")
+            self._visit(node.end, local)
+            self._visit(node.step, local)
+            self._body(node.body, local)
+        elif isinstance(node, ForInStmt):
+            self._visit(node.iterable, scope)
+            local = self._scope(scope, "block")
+            for name in _declared_names(node):
+                self._declare(local, name, node, "loop")
+            self._body(node.body, local)
+        elif isinstance(node, WhileStmt):
+            self._visit(node.condition, scope)
+            self._block(node.body, scope)
+        elif isinstance(node, SwitchStmt):
+            self._visit(node.expr, scope)
+            for expr, body in node.cases:
+                self._visit(expr, scope)
+                self._block(body, scope)
+            self._block(node.default_body, scope)
+        elif isinstance(node, FuncCall):
+            if self._callable_key is not None:
+                self.call_owners[id(node)] = self._callable_key
+            # A bare callee is a callable label, not a value-variable read.
+            if not isinstance(node.callee, Identifier):
+                if scope.kind != "global":
+                    self._record_local_namespace_call(node.callee)
+                self._visit(node.callee, scope)
+                # Like a read, a receiver copied into another scope keeps
+                # the type it had where it was written.
+                if (isinstance(node.callee, MemberAccess)
+                        and _RECEIVER_TYPE not in (node.callee.object.annotations or {})):
+                    self.receivers.append(node.callee.object)
+            order = (node.annotations or {}).get("call_arg_order")
+            for arg in order if order is not None else [*node.args, *node.kwargs.values()]:
+                self._visit(arg, scope)
+        elif isinstance(node, MemberAccess):
+            if (isinstance(node.object, Identifier)
+                    and node.object.name in self.namespaces):
+                self.position += 1
+                self.uses.append((node.object, scope, self.position, "qualifier"))
+            else:
+                self._visit(node.object, scope)
+        else:
+            for child in reversed(list(syntax_children(node))):
+                self._visit(child, scope)

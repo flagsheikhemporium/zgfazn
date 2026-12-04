@@ -1,0 +1,36 @@
+{
+  "name": "@pineforge/codegen-pyodide",
+  "version": "0.7.0",
+  "description": "Gate-validated Pyodide payload for the PineScript v6 -> C++ transpiler: archive (run in Pyodide), unpacked source, introspected tables, and release metadata.",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./tables.json": "./tables.json",
+    "./release.json": "./release.json",
+    "./diagnostics_catalog.json": "./pineforge_codegen/diagnostics_catalog.json"
+  },
+  "files": [
+    "index.mjs",
+    "pineforge_codegen-*.tar.gz",
+    "pineforge_codegen/**/*",
+    "tables.json",
+    "release.json",
+    "transpile.worker.mjs",
+    "glue.py",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "pyodide": "314.0.0"
+  },
+  "keywords": ["pinescript", "transpiler", "pyodide", "codegen"],
+  "homepage": "https://github.com/pineforge-4pass/pineforge-codegen-oss",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pineforge-4pass/pineforge-codegen-oss.git"
+  },
+  "license": "SEE LICENSE IN LICENSE"
+}
